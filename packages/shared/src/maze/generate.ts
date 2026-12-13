@@ -1,18 +1,30 @@
 import { Rng } from '../rng';
 import {
   bfs,
+  createLocks,
   createMaze,
   DIRS,
   DX,
   DY,
+  E,
+  FLAG_ALTAR,
+  FLAG_ROOM,
   FLAG_SCONCE,
   FLAG_SIGIL,
+  FLAG_VAULT,
   hasWall,
   inBounds,
+  isLocked,
+  lockCell,
+  lockWall,
   type Dir,
+  type Locks,
   type Maze,
+  N,
   openings,
+  S,
   setWall,
+  W,
 } from './grid';
 
 export interface GenOptions {
@@ -21,10 +33,14 @@ export interface GenOptions {
   seed: number;
   /** Fraction of dead ends to open into loops (0..1). */
   braid: number;
-  /** Every cell must be within this many steps of a sigil. */
+  /** Every cell must be within this many steps of a sigil, in every layout. */
   maxSigilDist: number;
   /** Wall sconces per 100 cells. */
   sconceDensity?: number;
+  /** Rune Vaults to place (default 3). */
+  vaults?: number;
+  /** Roughly one sigil per this many cells (default 65). */
+  cellsPerSigil?: number;
 }
 
 export interface Sconce {
@@ -34,40 +50,78 @@ export interface Sconce {
   dir: Dir;
 }
 
-export interface Floor {
-  seed: number;
-  maze: Maze;
-  sigils: number[];
-  sconces: Sconce[];
-  spawn: { x: number; y: number };
+export interface Cell {
+  x: number;
+  y: number;
 }
 
-/** Walled neighbours of a cell that are inside the grid (candidates for opening). */
-function walledNeighbours(m: Maze, x: number, y: number): Dir[] {
+export interface Floor {
+  seed: number;
+  /** The current layout. Replaced by every Shift; flags and locked walls never change. */
+  maze: Maze;
+  locks: Locks;
+  braid: number;
+  maxSigilDist: number;
+  /** Safe sigil cells (fixed for the whole floor). Includes the altar. */
+  sigils: number[];
+  sconces: Sconce[];
+  spawn: Cell;
+  altar: Cell;
+  /** Rune Vault dead ends, one Rune Stone each. */
+  vaults: Cell[];
+}
+
+const cx = (m: Maze, c: number) => c % m.w;
+const cy = (m: Maze, c: number) => (c / m.w) | 0;
+
+/** Walled neighbours inside the grid whose wall may be changed. */
+function openable(m: Maze, locks: Locks, x: number, y: number): Dir[] {
   const out: Dir[] = [];
   for (const d of DIRS) {
-    if (hasWall(m, x, y, d) && inBounds(m, x + DX[d], y + DY[d])) out.push(d);
+    if (hasWall(m, x, y, d) && !isLocked(m, locks, x, y, d) && inBounds(m, x + DX[d], y + DY[d])) out.push(d);
   }
   return out;
 }
 
-/** Step 3 of §4.2: recursive backtracker (iterative) for long, winding corridors. */
-function carve(m: Maze, rng: Rng): void {
-  const visited = new Uint8Array(m.w * m.h);
+/**
+ * Step 3 of §4.2: recursive backtracker (long, winding corridors) that respects locked walls.
+ * Unlocked walls must all be closed on entry. Cells already joined by locked open walls
+ * (prefab rooms) are entered as one piece, so no loops are created through them.
+ */
+export function carve(m: Maze, rng: Rng, locks: Locks): void {
+  const n = m.w * m.h;
+  const visited = new Uint8Array(n);
   const stack: number[] = [];
-  const start = rng.int(m.w * m.h);
-  visited[start] = 1;
-  stack.push(start);
+  const flood: number[] = [];
+  const visit = (start: number) => {
+    visited[start] = 1;
+    flood.push(start);
+    while (flood.length) {
+      const c = flood.pop()!;
+      stack.push(c);
+      const x = cx(m, c);
+      const y = cy(m, c);
+      for (const d of DIRS) {
+        if (hasWall(m, x, y, d)) continue;
+        const nb = (y + DY[d]) * m.w + x + DX[d];
+        if (!visited[nb]) {
+          visited[nb] = 1;
+          flood.push(nb);
+        }
+      }
+    }
+  };
+  visit(rng.int(n));
   const options: Dir[] = [];
   while (stack.length) {
     const c = stack[stack.length - 1];
-    const x = c % m.w;
-    const y = (c / m.w) | 0;
+    const x = cx(m, c);
+    const y = cy(m, c);
     options.length = 0;
     for (const d of DIRS) {
       const nx = x + DX[d];
       const ny = y + DY[d];
-      if (inBounds(m, nx, ny) && !visited[ny * m.w + nx]) options.push(d);
+      if (inBounds(m, nx, ny) && !visited[ny * m.w + nx] && !isLocked(m, locks, x, y, d)) options.push(d);
     }
     if (!options.length) {
       stack.pop();
@@ -75,97 +129,150 @@ function carve(m: Maze, rng: Rng): void {
     }
     const d = rng.pick(options);
     setWall(m, x, y, d, false);
-    const n = (y + DY[d]) * m.w + (x + DX[d]);
-    visited[n] = 1;
-    stack.push(n);
+    visit((y + DY[d]) * m.w + x + DX[d]);
   }
 }
 
 /** Step 4: open a fraction of dead ends, preferring to join two dead ends together. */
-function braid(m: Maze, rng: Rng, fraction: number): void {
+export function braid(m: Maze, rng: Rng, fraction: number, locks: Locks): void {
   const deadEnds: number[] = [];
-  for (let i = 0; i < m.w * m.h; i++) if (openings(m, i % m.w, (i / m.w) | 0) === 1) deadEnds.push(i);
+  for (let i = 0; i < m.w * m.h; i++) if (openings(m, cx(m, i), cy(m, i)) === 1) deadEnds.push(i);
   rng.shuffle(deadEnds);
   const count = Math.round(deadEnds.length * fraction);
   for (let k = 0; k < count; k++) {
     const c = deadEnds[k];
-    const x = c % m.w;
-    const y = (c / m.w) | 0;
+    const x = cx(m, c);
+    const y = cy(m, c);
     if (openings(m, x, y) !== 1) continue; // already fixed by an earlier opening
-    const cands = walledNeighbours(m, x, y);
+    const cands = openable(m, locks, x, y);
     if (!cands.length) continue;
     const toDeadEnd = cands.filter((d) => openings(m, x + DX[d], y + DY[d]) === 1);
     setWall(m, x, y, rng.pick(toDeadEnd.length ? toDeadEnd : cands), false);
   }
 }
 
-function markSigils(m: Maze): number[] {
-  const sigils: number[] = [];
-  for (let i = 0; i < m.w * m.h; i++) {
-    if (openings(m, i % m.w, (i / m.w) | 0) >= 3) {
-      m.flags[i] |= FLAG_SIGIL;
-      sigils.push(i);
-    } else {
-      m.flags[i] &= ~FLAG_SIGIL;
+/** The 3×3 Rune Altar chamber in the middle of the floor, with a door on each side (§4.3). */
+function placeAltarRoom(m: Maze, locks: Locks): Cell {
+  const ax = m.w >> 1;
+  const ay = m.h >> 1;
+  for (let y = ay - 1; y <= ay + 1; y++) {
+    for (let x = ax - 1; x <= ax + 1; x++) {
+      m.flags[y * m.w + x] |= FLAG_ROOM;
+      if (x < ax + 1) setWall(m, x, y, E, false);
+      if (y < ay + 1) setWall(m, x, y, S, false);
+      lockCell(m, locks, y * m.w + x);
     }
   }
-  return sigils;
+  setWall(m, ax, ay - 1, N, false);
+  setWall(m, ax, ay + 1, S, false);
+  setWall(m, ax - 1, ay, W, false);
+  setWall(m, ax + 1, ay, E, false);
+  m.flags[ay * m.w + ax] |= FLAG_ALTAR;
+  return { x: ax, y: ay };
 }
 
 /**
- * Step 6: make sure no cell is more than maxDist steps from a sigil by turning the
- * farthest corridor cells into junctions.
+ * Step 5 (revised after play-testing: "too many sigils"). Only a few junctions become
+ * sigils (about one per `cellsPerSigil` cells), spread out by farthest-point sampling along
+ * paths. The safe-zone guarantee is then met by opening walls (ensureCoverage), and only if
+ * that is impossible is another sigil added near the worst cell.
  */
-function guaranteeSafeZones(m: Maze, rng: Rng, maxDist: number): void {
-  const canBecomeJunction = (i: number) => {
-    const x = i % m.w;
-    const y = (i / m.w) | 0;
-    const o = openings(m, x, y);
-    return o < 3 && o + walledNeighbours(m, x, y).length >= 3;
-  };
-  for (let guard = 0; guard < m.w * m.h; guard++) {
-    const sigils = markSigils(m);
-    const dist = bfs(m, sigils.length ? sigils : [0]);
-    let worst = -1;
-    let worstDist = sigils.length ? maxDist : -1;
-    for (let i = 0; i < dist.length; i++) {
-      if (dist[i] > worstDist) {
-        worstDist = dist[i];
-        worst = i;
-      }
-    }
-    if (worst === -1) return;
-    // Turn the nearest cell that can become a junction (corners can't) into one.
+function chooseSigils(
+  m: Maze,
+  locks: Locks,
+  rng: Rng,
+  maxDist: number,
+  forced: number[],
+  cellsPerSigil: number,
+): number[] {
+  const n = m.w * m.h;
+  const blocked = (c: number) => (m.flags[c] & (FLAG_ROOM | FLAG_VAULT)) !== 0;
+  const chosen = [...forced];
+  const want = Math.max(forced.length + 1, Math.round(n / cellsPerSigil));
+  const cands: number[] = [];
+  for (let i = 0; i < n; i++) if (!blocked(i) && openings(m, cx(m, i), cy(m, i)) >= 3) cands.push(i);
+  rng.shuffle(cands);
+  while (chosen.length < want) {
+    const dist = bfs(m, chosen);
+    let best = -1;
+    for (const c of cands) if (!chosen.includes(c) && (best < 0 || dist[c] > dist[best])) best = c;
+    if (best < 0) break;
+    chosen.push(best);
+  }
+  // sigil walls must not be opened by the coverage pass (a sigil keeps its shape)
+  const tmpLocks: Locks = { east: locks.east.slice(), south: locks.south.slice() };
+  chosen.forEach((c) => lockCell(m, tmpLocks, c));
+  for (let guard = 0; guard < n && !ensureCoverage(m, tmpLocks, chosen, maxDist); guard++) {
+    // opening walls was not enough: add a sigil at the junction nearest the worst cell
+    const dist = bfs(m, chosen);
+    let worst = 0;
+    for (let i = 0; i < n; i++) if (dist[i] > dist[worst]) worst = i;
     const near = bfs(m, [worst]);
     let target = -1;
-    for (let i = 0; i < near.length; i++) {
-      if (near[i] >= 0 && canBecomeJunction(i) && (target === -1 || near[i] < near[target])) target = i;
+    for (let i = 0; i < n; i++) {
+      if (near[i] < 0 || blocked(i) || chosen.includes(i)) continue;
+      const o = openings(m, cx(m, i), cy(m, i));
+      if (o < 3 && o + openable(m, tmpLocks, cx(m, i), cy(m, i)).length < 3) continue;
+      if (target < 0 || near[i] < near[target]) target = i;
     }
-    if (target === -1) return;
-    const x = target % m.w;
-    const y = (target / m.w) | 0;
-    while (openings(m, x, y) < 3) setWall(m, x, y, rng.pick(walledNeighbours(m, x, y)), false);
+    if (target < 0) break;
+    const x = cx(m, target);
+    const y = cy(m, target);
+    while (openings(m, x, y) < 3) setWall(m, x, y, rng.pick(openable(m, tmpLocks, x, y)), false);
+    chosen.push(target);
+    lockCell(m, tmpLocks, target);
   }
+  return chosen;
 }
 
-function placeSconces(m: Maze, rng: Rng, density: number): Sconce[] {
+/** Farthest-point choice of dead ends for the Rune Vaults (far from the start, the altar and each other). */
+function chooseVaults(m: Maze, rng: Rng, count: number, avoid: number[]): number[] {
+  const n = m.w * m.h;
+  const deadEnds: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (m.flags[i] & (FLAG_ROOM | FLAG_SIGIL)) continue;
+    if (openings(m, cx(m, i), cy(m, i)) === 1) deadEnds.push(i);
+  }
+  rng.shuffle(deadEnds);
+  const minDist = new Int32Array(n).fill(1 << 30);
+  const tmp = new Int32Array(n);
+  const addSource = (s: number) => {
+    bfs(m, [s], Infinity, tmp);
+    for (let i = 0; i < n; i++) if (tmp[i] >= 0 && tmp[i] < minDist[i]) minDist[i] = tmp[i];
+  };
+  avoid.forEach(addSource);
+  const out: number[] = [];
+  for (let k = 0; k < count; k++) {
+    let best = -1;
+    for (const c of deadEnds) if (!out.includes(c) && (best < 0 || minDist[c] > minDist[best])) best = c;
+    if (best < 0) break;
+    out.push(best);
+    addSource(best);
+  }
+  return out;
+}
+
+function placeSconces(m: Maze, locks: Locks, rng: Rng, density: number): Sconce[] {
   const cells: number[] = [];
   for (let i = 0; i < m.w * m.h; i++) {
-    if (!(m.flags[i] & FLAG_SIGIL) && openings(m, i % m.w, (i / m.w) | 0) <= 2) cells.push(i);
+    if (m.flags[i] & (FLAG_SIGIL | FLAG_ROOM | FLAG_VAULT)) continue;
+    if (openings(m, cx(m, i), cy(m, i)) <= 2) cells.push(i);
   }
   rng.shuffle(cells);
   const want = Math.max(1, Math.round((m.w * m.h * density) / 100));
   const out: Sconce[] = [];
   for (const c of cells) {
     if (out.length >= want) break;
-    const x = c % m.w;
-    const y = (c / m.w) | 0;
+    const x = cx(m, c);
+    const y = cy(m, c);
     // keep sconces apart so they work as landmarks
     if (out.some((s) => Math.abs(s.x - x) + Math.abs(s.y - y) < 4)) continue;
     const walls = DIRS.filter((d) => hasWall(m, x, y, d));
     if (!walls.length) continue;
+    const dir = rng.pick(walls);
     m.flags[c] |= FLAG_SCONCE;
-    out.push({ x, y, dir: rng.pick(walls) });
+    lockWall(m, locks, x, y, dir); // the sconce's wall survives every Shift
+    out.push({ x, y, dir });
   }
   return out;
 }
@@ -176,36 +283,97 @@ export function isConnected(m: Maze): boolean {
   return true;
 }
 
-export function generateFloor(opts: GenOptions): Floor {
-  const rng = new Rng(opts.seed);
-  const m = createMaze(opts.w, opts.h);
-  carve(m, rng);
-  braid(m, rng, opts.braid);
-  guaranteeSafeZones(m, rng, opts.maxSigilDist);
-  const sigils = markSigils(m);
-  const sconces = placeSconces(m, new Rng(opts.seed ^ 0x5c0ce), opts.sconceDensity ?? 3);
-
-  // Start on the sigil closest to a corner, so the player has the whole maze ahead.
-  let spawnIdx = sigils[0] ?? 0;
-  let best = Infinity;
-  for (const s of sigils) {
-    const d = (s % m.w) + ((s / m.w) | 0);
-    if (d < best) {
-      best = d;
-      spawnIdx = s;
+/**
+ * Safe-zone guarantee for a new layout (§5.3 step 4): while some cell is more than maxDist
+ * steps from every sigil, open the unlocked wall that shortens the worst distance the most.
+ */
+export function ensureCoverage(m: Maze, locks: Locks, sigils: number[], maxDist: number): boolean {
+  for (let iter = 0; iter < m.w * m.h; iter++) {
+    const dist = bfs(m, sigils);
+    let bestGain = 0;
+    let bx = -1;
+    let by = -1;
+    let bd: Dir = N;
+    let uncovered = false;
+    for (let c = 0; c < dist.length; c++) {
+      if (dist[c] >= 0 && dist[c] <= maxDist) continue;
+      uncovered = true;
+      const dc = dist[c] < 0 ? 1 << 20 : dist[c];
+      const x = cx(m, c);
+      const y = cy(m, c);
+      for (const d of openable(m, locks, x, y)) {
+        const dn = dist[(y + DY[d]) * m.w + x + DX[d]];
+        if (dn < 0) continue;
+        const gain = dc - (dn + 1);
+        if (gain > bestGain) {
+          bestGain = gain;
+          bx = x;
+          by = y;
+          bd = d;
+        }
+      }
     }
+    if (!uncovered) return true;
+    if (bestGain <= 0) return false;
+    setWall(m, bx, by, bd, false);
   }
+  return false;
+}
+
+export function generateFloor(opts: GenOptions): Floor {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const f = tryGenerate(opts, attempt);
+    if (f) return f;
+  }
+  throw new Error(`could not generate a floor for seed ${opts.seed}`);
+}
+
+function tryGenerate(opts: GenOptions, attempt: number): Floor | null {
+  const rng = new Rng((opts.seed + attempt * 0x9e3779b1) >>> 0);
+  const m = createMaze(opts.w, opts.h);
+  const locks = createLocks(m);
+  const altar = placeAltarRoom(m, locks);
+  const altarCell = altar.y * m.w + altar.x;
+  carve(m, rng, locks);
+  braid(m, rng, opts.braid, locks);
+
+  const sigils = chooseSigils(m, locks, rng, opts.maxSigilDist, [altarCell], opts.cellsPerSigil ?? 65);
+  for (const s of sigils) {
+    m.flags[s] |= FLAG_SIGIL;
+    lockCell(m, locks, s);
+  }
+
+  // Start on the sigil nearest to a random corner, so the whole maze lies ahead.
+  const corner = rng.int(4);
+  const kx = corner & 1 ? m.w - 1 : 0;
+  const ky = corner & 2 ? m.h - 1 : 0;
+  let spawn = sigils.find((s) => s !== altarCell) ?? altarCell;
+  for (const s of sigils) {
+    if (s === altarCell) continue;
+    const d = Math.abs(cx(m, s) - kx) + Math.abs(cy(m, s) - ky);
+    if (d < Math.abs(cx(m, spawn) - kx) + Math.abs(cy(m, spawn) - ky)) spawn = s;
+  }
+
+  const want = opts.vaults ?? 3;
+  const vaults = chooseVaults(m, rng, want, [spawn, altarCell]);
+  if (vaults.length < want) return null;
+  for (const v of vaults) {
+    m.flags[v] |= FLAG_VAULT;
+    lockCell(m, locks, v);
+  }
+
+  const sconces = placeSconces(m, locks, new Rng(opts.seed ^ 0x5c0ce), opts.sconceDensity ?? 3);
+  if (!isConnected(m)) return null;
   return {
     seed: opts.seed,
     maze: m,
+    locks,
+    braid: opts.braid,
+    maxSigilDist: opts.maxSigilDist,
     sigils,
     sconces,
-    spawn: { x: spawnIdx % m.w, y: (spawnIdx / m.w) | 0 },
+    spawn: { x: cx(m, spawn), y: cy(m, spawn) },
+    altar,
+    vaults: vaults.map((v) => ({ x: cx(m, v), y: cy(m, v) })),
   };
 }
-
-/** Floor 1 settings from GAME_DESIGN.md §4.4. */
-export const FLOOR_PRESETS = {
-  floor1: { w: 17, h: 17, braid: 0.2, maxSigilDist: 6 },
-  stress: { w: 29, h: 29, braid: 0.1, maxSigilDist: 9 },
-} as const;

@@ -9,39 +9,57 @@ import { bfs, CELL, type Maze } from '@ld/shared';
  * Patched maze materials multiply each point light by that mask.
  */
 export class LightMask {
+  /** Uniform objects are shared by every patched material; only their values change. */
   readonly uniforms: {
     ldMask0: { value: THREE.DataTexture };
     ldMask1: { value: THREE.DataTexture };
     ldGrid: { value: THREE.Vector2 };
     ldCell: { value: number };
   };
-  private data: [Uint8Array, Uint8Array];
+  private maze: Maze | null = null;
+  private data: [Uint8Array, Uint8Array] = [new Uint8Array(4), new Uint8Array(4)];
   private tex: [THREE.DataTexture, THREE.DataTexture];
-  private lastCell: Int32Array;
-  private dist: Int32Array;
+  private lastCell = new Int32Array(8).fill(-2);
+  private dist = new Int32Array(1);
 
-  constructor(private maze: Maze) {
-    const n = maze.w * maze.h * 4;
-    this.data = [new Uint8Array(n), new Uint8Array(n)];
-    this.tex = this.data.map((d) => {
-      const t = new THREE.DataTexture(d, maze.w, maze.h, THREE.RGBAFormat, THREE.UnsignedByteType);
-      t.magFilter = t.minFilter = THREE.NearestFilter;
-      t.needsUpdate = true;
-      return t;
-    }) as [THREE.DataTexture, THREE.DataTexture];
+  constructor() {
+    this.tex = [this.makeTex(this.data[0], 1, 1), this.makeTex(this.data[1], 1, 1)];
     this.uniforms = {
       ldMask0: { value: this.tex[0] },
       ldMask1: { value: this.tex[1] },
-      ldGrid: { value: new THREE.Vector2(maze.w, maze.h) },
+      ldGrid: { value: new THREE.Vector2(1, 1) },
       ldCell: { value: CELL },
     };
-    this.lastCell = new Int32Array(8).fill(-2);
-    this.dist = new Int32Array(maze.w * maze.h);
+  }
+
+  private makeTex(d: Uint8Array, w: number, h: number): THREE.DataTexture {
+    const t = new THREE.DataTexture(d, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+    t.magFilter = t.minFilter = THREE.NearestFilter;
+    t.needsUpdate = true;
+    return t;
+  }
+
+  /** Use a new maze. Same size: just recompute lights (a Shift). New size: new textures. */
+  setMaze(maze: Maze): void {
+    const sized = this.maze && this.maze.w === maze.w && this.maze.h === maze.h;
+    this.maze = maze;
+    if (!sized) {
+      const n = maze.w * maze.h * 4;
+      this.tex.forEach((t) => t.dispose());
+      this.data = [new Uint8Array(n), new Uint8Array(n)];
+      this.tex = [this.makeTex(this.data[0], maze.w, maze.h), this.makeTex(this.data[1], maze.w, maze.h)];
+      this.uniforms.ldMask0.value = this.tex[0];
+      this.uniforms.ldMask1.value = this.tex[1];
+      this.uniforms.ldGrid.value.set(maze.w, maze.h);
+      this.dist = new Int32Array(maze.w * maze.h);
+    }
+    this.invalidate();
   }
 
   /** Update slot `slot` (0..7) for a light at world (x, z). Cheap when the cell did not change. */
   setLight(slot: number, x: number, z: number, radius: number, enabled: boolean, force = false): void {
     const m = this.maze;
+    if (!m) return;
     const cx = Math.min(m.w - 1, Math.max(0, Math.floor(x / CELL)));
     const cy = Math.min(m.h - 1, Math.max(0, Math.floor(z / CELL)));
     const cell = enabled ? cy * m.w + cx : -1;
@@ -59,7 +77,7 @@ export class LightMask {
     this.tex[slot >> 2].needsUpdate = true;
   }
 
-  /** Call after the maze layout changes (Phase 2 shifts). */
+  /** Recompute every light on its next update (after the walls changed). */
   invalidate(): void {
     this.lastCell.fill(-2);
   }

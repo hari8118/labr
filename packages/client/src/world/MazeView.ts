@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CELL, WALL_H, WALL_T, type Floor, type Maze, N, S, W } from '@ld/shared';
+import { CELL, FLAG_SIGIL, WALL_H, WALL_T, type Floor, type Maze, N, S, W } from '@ld/shared';
 import type { Preset } from '../render/presets';
 import type { WorldTextures } from '../render/textures';
 import { patchMazeMaterial, type LightMask } from '../render/lightMask';
@@ -46,6 +46,18 @@ export class MazeView {
   readonly sconces: SconceInfo[] = [];
   private chunks: Chunk[] = [];
   private sigilMat: THREE.MeshBasicMaterial;
+  private beamMat: THREE.MeshBasicMaterial;
+  private beams: THREE.InstancedMesh;
+  /** Instance slot of every wall edge: (chunk << 16) | index. */
+  private vSlot: Int32Array;
+  private hSlot: Int32Array;
+  private riseAttrs: THREE.InstancedBufferAttribute[] = [];
+  private pillarRise: THREE.InstancedBufferAttribute;
+  private crush: THREE.InstancedMesh;
+  private crushRise: THREE.InstancedBufferAttribute;
+  private moving: { slot: number; from: number; to: number; vx: number; vy: number; vertical: boolean }[] = [];
+  private breaches: { slot: number; t: number; vx: number; vy: number; vertical: boolean }[] = [];
+  private maze: Maze;
   private flameMesh: THREE.InstancedMesh;
   private flameBase: THREE.Matrix4[] = [];
   private disposables: { dispose(): void }[] = [];
@@ -59,6 +71,9 @@ export class MazeView {
     mask: LightMask,
   ) {
     const m = floor.maze;
+    this.maze = m;
+    this.vSlot = new Int32Array((m.w + 1) * m.h).fill(-1);
+    this.hSlot = new Int32Array((m.h + 1) * m.w).fill(-1);
     const wallMat = surfaceMaterial(preset, tex.wall);
     patchMazeMaterial(wallMat, mask, { rise: { height: WALL_H }, worldUvTile: TILE });
     this.disposables.push(wallMat);
@@ -69,22 +84,37 @@ export class MazeView {
     this.disposables.push(wallGeo);
     const cw = Math.ceil(m.w / CHUNK);
     const ch = Math.ceil(m.h / CHUNK);
-    type Slot = { x: number; z: number; rotY: number; rise: number };
+    type Slot = { x: number; z: number; rotY: number; rise: number; v: boolean; key: number };
     const slots: Slot[][] = Array.from({ length: cw * ch }, () => []);
     const chunkOf = (cx: number, cy: number) =>
       Math.min(ch - 1, Math.floor(cy / CHUNK)) * cw + Math.min(cw - 1, Math.floor(cx / CHUNK));
     for (let cy = 0; cy < m.h; cy++)
       for (let vx = 0; vx <= m.w; vx++)
-        slots[chunkOf(vx, cy)].push({ x: vx * CELL, z: (cy + 0.5) * CELL, rotY: Math.PI / 2, rise: vEdge(m, vx, cy) ? 1 : 0 });
+        slots[chunkOf(vx, cy)].push({
+          x: vx * CELL,
+          z: (cy + 0.5) * CELL,
+          rotY: Math.PI / 2,
+          rise: vEdge(m, vx, cy) ? 1 : 0,
+          v: true,
+          key: cy * (m.w + 1) + vx,
+        });
     for (let vy = 0; vy <= m.h; vy++)
       for (let cx = 0; cx < m.w; cx++)
-        slots[chunkOf(cx, vy)].push({ x: (cx + 0.5) * CELL, z: vy * CELL, rotY: 0, rise: hEdge(m, cx, vy) ? 1 : 0 });
+        slots[chunkOf(cx, vy)].push({
+          x: (cx + 0.5) * CELL,
+          z: vy * CELL,
+          rotY: 0,
+          rise: hEdge(m, cx, vy) ? 1 : 0,
+          v: false,
+          key: vy * m.w + cx,
+        });
 
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
     const one = new THREE.Vector3(1, 1, 1);
     for (const list of slots) {
       if (!list.length) continue;
+      const chunkIndex = this.riseAttrs.length;
       const geo = wallGeo.clone();
       const rise = new Float32Array(list.length);
       const mesh = new THREE.InstancedMesh(geo, wallMat, list.length);
@@ -94,9 +124,13 @@ export class MazeView {
         this.tmpM.compose(new THREE.Vector3(s.x, 0, s.z), q, one);
         mesh.setMatrixAt(i, this.tmpM);
         rise[i] = s.rise;
+        (s.v ? this.vSlot : this.hSlot)[s.key] = (chunkIndex << 16) | i;
         box.expandByPoint(new THREE.Vector3(s.x, 0, s.z));
       });
-      geo.setAttribute('aRise', new THREE.InstancedBufferAttribute(rise, 1));
+      const riseAttr = new THREE.InstancedBufferAttribute(rise, 1);
+      riseAttr.setUsage(THREE.DynamicDrawUsage);
+      this.riseAttrs.push(riseAttr);
+      geo.setAttribute('aRise', riseAttr);
       mesh.computeBoundingSphere();
       this.group.add(mesh);
       this.disposables.push(geo);
@@ -119,7 +153,9 @@ export class MazeView {
           vEdge(m, vx, vy - 1) || vEdge(m, vx, vy) || hEdge(m, vx - 1, vy) || hEdge(m, vx, vy) ? 1 : 0;
       }
     }
-    pillarGeo.setAttribute('aRise', new THREE.InstancedBufferAttribute(prise, 1));
+    this.pillarRise = new THREE.InstancedBufferAttribute(prise, 1);
+    this.pillarRise.setUsage(THREE.DynamicDrawUsage);
+    pillarGeo.setAttribute('aRise', this.pillarRise);
     pillars.computeBoundingSphere();
     this.group.add(pillars);
     this.disposables.push(pillarGeo);
@@ -153,7 +189,7 @@ export class MazeView {
       map: tex.sigil,
       color: 0x3f6dff,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.4,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -166,6 +202,44 @@ export class MazeView {
     sigils.renderOrder = 1;
     this.group.add(sigils);
     this.disposables.push(sigilGeo, this.sigilMat);
+
+    // columns of light over the sigils, shown while the bell warns of a Shift (§5.1)
+    const beamGeo = new THREE.CylinderGeometry(1.05, 1.35, WALL_H, 16, 1, true).translate(0, WALL_H / 2, 0);
+    this.beamMat = new THREE.MeshBasicMaterial({
+      color: 0x4f7dff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.beams = new THREE.InstancedMesh(beamGeo, this.beamMat, floor.sigils.length);
+    floor.sigils.forEach((c, i) => {
+      this.tmpM.makeTranslation(((c % m.w) + 0.5) * CELL, 0, (Math.floor(c / m.w) + 0.5) * CELL);
+      this.beams.setMatrixAt(i, this.tmpM);
+    });
+    this.beams.visible = false;
+    this.beams.renderOrder = 3;
+    this.group.add(this.beams);
+    this.disposables.push(beamGeo, this.beamMat);
+
+    // crush pillars: slam up in every cell that is not a sigil during a Shift (§5.1)
+    const crushCells: number[] = [];
+    for (let i = 0; i < m.w * m.h; i++) if (!(m.flags[i] & FLAG_SIGIL)) crushCells.push(i);
+    const crushGeo = new THREE.BoxGeometry(CELL * 0.62, WALL_H, CELL * 0.62).translate(0, WALL_H / 2, 0);
+    this.crush = new THREE.InstancedMesh(crushGeo, wallMat, crushCells.length);
+    const crise = new Float32Array(crushCells.length);
+    crushCells.forEach((c, i) => {
+      this.tmpM.makeTranslation(((c % m.w) + 0.5) * CELL, 0, (Math.floor(c / m.w) + 0.5) * CELL);
+      this.crush.setMatrixAt(i, this.tmpM);
+    });
+    this.crushRise = new THREE.InstancedBufferAttribute(crise, 1);
+    this.crushRise.setUsage(THREE.DynamicDrawUsage);
+    crushGeo.setAttribute('aRise', this.crushRise);
+    this.crush.visible = false;
+    this.crush.computeBoundingSphere();
+    this.group.add(this.crush);
+    this.disposables.push(crushGeo);
 
     // --- wall sconces: bracket + torch, flame cones and one Points draw call for glows ---
     const bracket = new THREE.BoxGeometry(0.07, 0.07, 0.32).translate(0, 0, 0.16);
@@ -216,11 +290,9 @@ export class MazeView {
     this.disposables.push(bracket, stick, head, sconceGeo, sconceMat, flameGeo, flameMat, glowGeo, glowMat);
   }
 
-  update(time: number, camPos: THREE.Vector3, viewDistance: number): void {
+  update(time: number, camPos: THREE.Vector3, viewDistance: number, dt = 0): void {
     // skip chunks entirely beyond the fog
     for (const c of this.chunks) c.mesh.visible = camPos.distanceTo(c.center) - c.radius < viewDistance;
-    // gentle sigil pulse
-    this.sigilMat.opacity = 0.45 + Math.sin(time * 1.6) * 0.1;
     // flame flicker
     for (let i = 0; i < this.flameBase.length; i++) {
       const f = 0.85 + Math.sin(time * 13 + i * 7.1) * 0.1 + Math.sin(time * 23.7 + i * 3.3) * 0.07;
@@ -229,6 +301,132 @@ export class MazeView {
       this.flameMesh.setMatrixAt(i, this.tmpM);
     }
     this.flameMesh.instanceMatrix.needsUpdate = true;
+    // grenade breaches sink quickly
+    if (this.breaches.length) {
+      for (const b of this.breaches) {
+        b.t = Math.min(1, b.t + dt / 0.35);
+        this.setSlotRise(b.slot, 1 - b.t);
+      }
+      this.refreshPillars(this.breaches);
+      this.breaches = this.breaches.filter((b) => b.t < 1);
+    }
+  }
+
+  /**
+   * Sigil glow: 0 = calm, 1 = the bell has rung (bright, columns of light), 2 = last 10 s (fast pulse).
+   */
+  setAlert(level: number, time: number): void {
+    if (level <= 0) {
+      this.sigilMat.opacity = 0.32 + Math.sin(time * 1.6) * 0.08;
+      this.sigilMat.color.setHex(0x3f6dff);
+      this.beams.visible = false;
+      return;
+    }
+    const speed = level >= 2 ? 9 : 3.2;
+    const pulse = 0.5 + 0.5 * Math.sin(time * speed);
+    this.sigilMat.opacity = 0.75 + pulse * 0.25;
+    this.sigilMat.color.setHex(level >= 2 ? 0x7fa6ff : 0x5584ff);
+    this.beams.visible = true;
+    this.beamMat.opacity = 0.1 + pulse * (level >= 2 ? 0.16 : 0.09);
+  }
+
+  private setSlotRise(slot: number, v: number): void {
+    const attr = this.riseAttrs[slot >> 16];
+    (attr.array as Float32Array)[slot & 0xffff] = v;
+    attr.needsUpdate = true;
+  }
+
+  private slotRise(slot: number): number {
+    return (this.riseAttrs[slot >> 16].array as Float32Array)[slot & 0xffff];
+  }
+
+  /** Start a Shift: remember which walls sink and which rise. */
+  beginShift(from: Maze, to: Maze): void {
+    this.moving = [];
+    for (let cy = 0; cy < from.h; cy++)
+      for (let vx = 1; vx < from.w; vx++) {
+        const a = vEdge(from, vx, cy) ? 1 : 0;
+        const b = vEdge(to, vx, cy) ? 1 : 0;
+        if (a !== b) this.moving.push({ slot: this.vSlot[cy * (from.w + 1) + vx], from: a, to: b, vx, vy: cy, vertical: true });
+      }
+    for (let vy = 1; vy < from.h; vy++)
+      for (let cx = 0; cx < from.w; cx++) {
+        const a = hEdge(from, cx, vy) ? 1 : 0;
+        const b = hEdge(to, cx, vy) ? 1 : 0;
+        if (a !== b) this.moving.push({ slot: this.hSlot[vy * from.w + cx], from: a, to: b, vx: cx, vy, vertical: false });
+      }
+    this.crush.visible = true;
+  }
+
+  /** Drive the Shift animation; t = seconds since it began (§5.1 timeline). */
+  setShiftTime(t: number, sinkEnd: number, crushAt: number, riseEnd: number): void {
+    const ease = (k: number) => {
+      const c = Math.max(0, Math.min(1, k));
+      return c * c * (3 - 2 * c);
+    };
+    const sink = ease(t / sinkEnd);
+    const rise = ease((t - sinkEnd) / (riseEnd - sinkEnd));
+    // walls shudder a little while they move
+    const shudder = t < riseEnd ? Math.sin(t * 40) * 0.015 : 0;
+    for (const mv of this.moving) this.setSlotRise(mv.slot, mv.from ? Math.max(0, 1 - sink + shudder) : Math.min(1, rise + shudder));
+    this.refreshPillars(this.moving);
+    // crush pillars: slam up fast, hold, retract by riseEnd - 0.5
+    let c = 0;
+    if (t >= crushAt) c = Math.min(1, (t - crushAt) / 0.12);
+    const retract = riseEnd - 0.5;
+    if (t > crushAt + 0.9) c = Math.max(0, 1 - (t - crushAt - 0.9) / Math.max(0.1, retract - crushAt - 0.9));
+    const arr = this.crushRise.array as Float32Array;
+    arr.fill(c);
+    this.crushRise.needsUpdate = true;
+    this.crush.visible = c > 0.001;
+  }
+
+  /** The Shift is over: the new layout is final. */
+  endShift(to: Maze): void {
+    for (const mv of this.moving) this.setSlotRise(mv.slot, mv.to);
+    this.refreshPillars(this.moving);
+    this.moving = [];
+    this.crush.visible = false;
+    this.maze = to;
+  }
+
+  /** A grenade blew this wall away (until the next Shift). */
+  breach(m: Maze, x: number, y: number, dir: number): void {
+    this.maze = m;
+    const vertical = dir === 1 || dir === W;
+    const vx = dir === W ? x : x + 1;
+    const vy = dir === N ? y : y + 1;
+    const slot = vertical ? this.vSlot[y * (m.w + 1) + vx] : this.hSlot[vy * m.w + x];
+    if (slot >= 0) this.breaches.push({ slot, t: 0, vx: vertical ? vx : x, vy: vertical ? y : vy, vertical });
+  }
+
+  /** A pillar stands as high as the highest wall that touches it. */
+  private refreshPillars(edges: { vx: number; vy: number; vertical: boolean }[]): void {
+    const m = this.maze;
+    const W1 = m.w + 1;
+    const arr = this.pillarRise.array as Float32Array;
+    const rise = (v: boolean, a: number, b: number) => {
+      if (v) {
+        if (b < 0 || b >= m.h || a < 0 || a > m.w) return 0;
+        return this.slotRise(this.vSlot[b * W1 + a]);
+      }
+      if (a < 0 || a >= m.w || b < 0 || b > m.h) return 0;
+      return this.slotRise(this.hSlot[b * m.w + a]);
+    };
+    const touch = (px: number, py: number) => {
+      if (px < 0 || py < 0 || px > m.w || py > m.h) return;
+      arr[py * W1 + px] = Math.max(rise(true, px, py - 1), rise(true, px, py), rise(false, px - 1, py), rise(false, px, py));
+    };
+    for (const e of edges) {
+      if (e.vertical) {
+        touch(e.vx, e.vy);
+        touch(e.vx, e.vy + 1);
+      } else {
+        touch(e.vx, e.vy);
+        touch(e.vx + 1, e.vy);
+      }
+    }
+    this.pillarRise.needsUpdate = true;
   }
 
   dispose(): void {

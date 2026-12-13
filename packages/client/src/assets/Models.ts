@@ -1,0 +1,165 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import type { Preset } from '../render/presets';
+import { patchMazeMaterial, type LightMask } from '../render/lightMask';
+
+/** CC0 models by Kay Lousberg (KayKit), built by tools/build-models.mjs (see ASSETS.md). */
+export type CharacterName = 'player' | 'skel_minion' | 'skel_rogue' | 'skel_warrior';
+export type PropName = 'sword' | 'bomb' | 'skelBlade' | 'skelAxe';
+
+const CHARACTERS: CharacterName[] = ['player', 'skel_minion', 'skel_rogue', 'skel_warrior'];
+/** Standing height in meters for each model (before a monster's own scale). */
+const HEIGHT: Record<CharacterName, number> = { player: 1.78, skel_minion: 1.7, skel_rogue: 1.72, skel_warrior: 1.75 };
+
+interface Template {
+  scene: THREE.Group;
+  scale: number;
+}
+
+/**
+ * Loads every model once, keeps one material set per quality preset, and hands out
+ * cheap clones (skeleton + shared geometry and materials).
+ */
+export class Models {
+  readonly clips = new Map<string, THREE.AnimationClip>();
+  private templates = new Map<CharacterName, Template>();
+  private props = new Map<PropName, THREE.Object3D>();
+  /** Original texture per material name, so materials can be rebuilt per preset. */
+  private textures = new Map<string, THREE.Texture | null>();
+  private materials = new Map<string, THREE.Material>();
+  private preset: Preset | null = null;
+  /** Clones in use, so a preset change reaches them too. */
+  private live = new Set<THREE.Object3D>();
+
+  constructor(private mask: LightMask) {}
+
+  async load(onProgress?: (done: number, total: number) => void): Promise<void> {
+    const loader = new GLTFLoader();
+    const files = ['anims', ...CHARACTERS, 'props'];
+    let done = 0;
+    const results = await Promise.all(
+      files.map((f) =>
+        loader.loadAsync(`./models/${f}.glb`).then((g) => {
+          onProgress?.(++done, files.length);
+          return [f, g] as const;
+        }),
+      ),
+    );
+    for (const [name, gltf] of results) {
+      if (name === 'anims') {
+        for (const clip of gltf.animations) this.clips.set(clip.name, clip);
+      } else if (name === 'props') {
+        for (const child of [...gltf.scene.children]) this.props.set(child.name as PropName, child);
+      } else {
+        const scene = gltf.scene;
+        scene.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(scene);
+        const h = Math.max(0.1, box.max.y - box.min.y);
+        this.templates.set(name as CharacterName, { scene, scale: HEIGHT[name as CharacterName] / h });
+      }
+    }
+    // remember original textures for material rebuilding
+    const scan = (o: THREE.Object3D) =>
+      o.traverse((c) => {
+        const mesh = c as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        mesh.userData.matName = mat.name || 'default';
+        if (!this.textures.has(mesh.userData.matName)) this.textures.set(mesh.userData.matName, mat.map ?? null);
+      });
+    this.templates.forEach((t) => scan(t.scene));
+    this.props.forEach((p) => scan(p));
+  }
+
+  /** Swap every model to materials that match the quality preset (§20.2). */
+  setPreset(preset: Preset): void {
+    if (this.preset === preset) return;
+    this.preset = preset;
+    this.materials.forEach((m) => m.dispose());
+    this.materials.clear();
+    const apply = (o: THREE.Object3D) =>
+      o.traverse((c) => {
+        const mesh = c as THREE.Mesh;
+        if (mesh.isMesh) mesh.material = this.material(mesh.userData.matName as string);
+      });
+    this.templates.forEach((t) => apply(t.scene));
+    this.props.forEach((p) => apply(p));
+    this.live.forEach((o) =>
+      o.traverse((c) => {
+        const mesh = c as THREE.Mesh;
+        if (mesh.isMesh && !mesh.userData.ownMaterial) mesh.material = this.material(mesh.userData.matName as string);
+      }),
+    );
+  }
+
+  /** Stop tracking a clone (call when it is removed from the scene). */
+  release(obj: THREE.Object3D): void {
+    this.live.delete(obj);
+  }
+
+  private material(name: string): THREE.Material {
+    let m = this.materials.get(name);
+    if (m) return m;
+    const map = this.textures.get(name) ?? null;
+    if (name === 'Glow') {
+      // skeleton eyes: glow in the dark (tinted per monster at clone time)
+      m = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+    } else {
+      const p = this.preset!;
+      // the hero glows faintly so you can always read your own body in the dark;
+      // bone-white skeletons are toned down so the torch doesn't blow them out up close
+      const hero = name.startsWith('rogue');
+      const color = name === 'skeleton' ? 0x9c9890 : 0xffffff;
+      const emissive = hero ? 0x3c3229 : 0x000000;
+      const emissiveMap = hero ? map : null;
+      m =
+        p.material === 'standard'
+          ? new THREE.MeshStandardMaterial({ map, color, emissive, emissiveMap, roughness: 0.85, metalness: 0 })
+          : p.material === 'phong'
+            ? new THREE.MeshPhongMaterial({ map, color, emissive, emissiveMap, shininess: 8, specular: 0x111111 })
+            : new THREE.MeshLambertMaterial({ map, color, emissive, emissiveMap });
+      patchMazeMaterial(m, this.mask);
+    }
+    m.name = name;
+    this.materials.set(name, m);
+    return m;
+  }
+
+  /** A new animated character, scaled to its real height, feet at y = 0. */
+  character(name: CharacterName, eyes?: number): THREE.Object3D {
+    const t = this.templates.get(name)!;
+    const obj = cloneSkinned(t.scene);
+    obj.scale.setScalar(t.scale);
+    obj.traverse((c) => {
+      const mesh = c as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.frustumCulled = false; // skinned bounds are wrong once animated; we cull by distance
+      if (eyes !== undefined && mesh.userData.matName === 'Glow') {
+        mesh.material = new THREE.MeshBasicMaterial({ color: eyes, fog: false });
+        mesh.userData.ownMaterial = true;
+      }
+    });
+    this.live.add(obj);
+    return obj;
+  }
+
+  /** A prop scaled so its longest side is `size` meters (or KayKit units if size is omitted). */
+  prop(name: PropName, size?: number): THREE.Object3D {
+    const p = this.props.get(name)!.clone(true);
+    p.position.set(0, 0, 0);
+    p.quaternion.identity();
+    p.scale.setScalar(1);
+    if (size) {
+      const s = new THREE.Box3().setFromObject(p).getSize(new THREE.Vector3());
+      p.scale.setScalar(size / Math.max(s.x, s.y, s.z, 1e-3));
+    }
+    this.live.add(p);
+    return p;
+  }
+
+  /** The bone that holds items, e.g. 'handslotr' (glTF names lose their dots in three.js). */
+  static bone(root: THREE.Object3D, name: 'handslotr' | 'handslotl' | 'head'): THREE.Object3D | undefined {
+    return root.getObjectByName(name);
+  }
+}

@@ -10,6 +10,8 @@ export class Input {
   sprintToggle = false;
   enabled = false;
   onCameraKey?: () => void;
+  /** Any other key press while enabled (attack, interact, slots). */
+  onKey?: (code: string) => void;
   private lookDX = 0;
   private lookDY = 0;
   private joyId: number | null = null;
@@ -36,6 +38,7 @@ export class Input {
       if (e.repeat) return;
       this.keys.add(e.code);
       if (e.code === 'KeyC') this.onCameraKey?.();
+      else if (this.enabled) this.onKey?.(e.code);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());

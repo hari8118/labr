@@ -1,5 +1,6 @@
 import {
   CELL,
+  PLAYER,
   PLAYER_RADIUS,
   resolveCircle,
   SPRINT_DRAIN,
@@ -19,7 +20,11 @@ export interface MoveInput {
   sprint: boolean;
 }
 
-/** Player movement, stamina and collision (§8.1). */
+/**
+ * Player movement, health and stamina (§8.1).
+ * Stamina matters (play-test feedback): below 30% your legs get heavy and you slow down
+ * (down to 60% speed when empty), and once it hits 0 you can't sprint until it is back to 35.
+ */
 export class Player {
   x = 0;
   z = 0;
@@ -28,19 +33,27 @@ export class Player {
   vx = 0;
   vz = 0;
   speed = 0;
+  health: number = PLAYER.health;
+  maxHealth: number = PLAYER.health;
   stamina = STAMINA_MAX;
   sprinting = false;
+  exhausted = false;
+  /** Moving backwards (for the walk-back animation). */
+  backwards = false;
+  /** Seconds of damage immunity left (after Second Wind). */
+  invulnerable = 0;
   /** Head-bob phase, advanced by walking. */
   bob = 0;
   onFootstep?: (sprinting: boolean) => void;
   private restTimer = 0;
-  private exhausted = false;
   private lastStepSign = 1;
+  private kx = 0;
+  private kz = 0;
 
   spawnAt(cx: number, cy: number): void {
     this.x = (cx + 0.5) * CELL;
     this.z = (cy + 0.5) * CELL;
-    this.vx = this.vz = 0;
+    this.vx = this.vz = this.kx = this.kz = 0;
   }
 
   get cellX(): number {
@@ -51,6 +64,40 @@ export class Player {
     return Math.floor(this.z / CELL);
   }
 
+  get alive(): boolean {
+    return this.health > 0;
+  }
+
+  /** 1 when rested, falling to PLAYER.tiredSpeed at 0 stamina (below the tired threshold). */
+  get legs(): number {
+    const f = this.stamina / STAMINA_MAX;
+    if (f >= PLAYER.tiredBelow) return 1;
+    return PLAYER.tiredSpeed + (1 - PLAYER.tiredSpeed) * (f / PLAYER.tiredBelow);
+  }
+
+  get tired(): boolean {
+    return this.stamina / STAMINA_MAX < PLAYER.tiredBelow;
+  }
+
+  /** Use stamina for an action. Returns the fraction that was available (weak swing if < 1). */
+  spendStamina(cost: number): number {
+    const k = Math.min(1, this.stamina / cost);
+    this.stamina = Math.max(0, this.stamina - cost);
+    if (this.stamina === 0) this.exhausted = true;
+    this.restTimer = 0;
+    return k;
+  }
+
+  /** Push the player (monster hits, explosions): adds velocity in m/s. */
+  knock(dx: number, dz: number): void {
+    this.kx += dx;
+    this.kz += dz;
+  }
+
+  heal(n: number, cap = this.maxHealth): void {
+    if (this.health < cap) this.health = Math.min(cap, this.health + n);
+  }
+
   update(dt: number, input: MoveInput, maze: Maze): void {
     let mx = input.x;
     let my = input.y;
@@ -59,10 +106,13 @@ export class Player {
       mx /= len;
       my /= len;
     }
-    const moving = len > 0.08;
+    const moving = len > 0.08 && this.alive;
+    if (!this.alive) mx = my = 0;
+    this.backwards = moving && my < -0.3;
+    if (this.invulnerable > 0) this.invulnerable -= dt;
 
-    // stamina (§8.1): sprint drains 15/s, regenerates 20/s after 1 s of rest
-    if (this.exhausted && this.stamina >= 20) this.exhausted = false;
+    // stamina: sprint drains 15/s, regenerates 20/s after 1 s of rest
+    if (this.exhausted && this.stamina >= PLAYER.recoverAt) this.exhausted = false;
     this.sprinting = input.sprint && moving && my > 0.2 && !this.exhausted && this.stamina > 0;
     if (this.sprinting) {
       this.stamina = Math.max(0, this.stamina - SPRINT_DRAIN * dt);
@@ -70,26 +120,36 @@ export class Player {
       this.restTimer = 0;
     } else {
       this.restTimer += dt;
-      if (this.restTimer >= STAMINA_REGEN_DELAY) this.stamina = Math.min(STAMINA_MAX, this.stamina + STAMINA_REGEN * dt);
+      if (this.restTimer >= STAMINA_REGEN_DELAY) {
+        // catching your breath is slower while moving
+        const regen = STAMINA_REGEN * (moving ? 0.6 : 1);
+        this.stamina = Math.min(STAMINA_MAX, this.stamina + regen * dt);
+      }
     }
 
-    const maxSpeed = this.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const maxSpeed = (this.sprinting ? SPRINT_SPEED : WALK_SPEED) * (this.sprinting ? 1 : this.legs) * (this.backwards ? 0.7 : 1);
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
     // forward = -Z rotated by yaw, right = +X rotated by yaw
     const tx = (-sin * my + cos * mx) * maxSpeed;
     const tz = (-cos * my - sin * mx) * maxSpeed;
-    const k = 1 - Math.exp(-dt * (moving ? 12 : 16));
+    const k = 1 - Math.exp(-dt * (moving ? (this.tired ? 7 : 12) : 16));
     this.vx += (tx - this.vx) * k;
     this.vz += (tz - this.vz) * k;
+    // knockback is a short burst of velocity that dies out quickly
+    const vx = this.vx + this.kx;
+    const vz = this.vz + this.kz;
+    const kd = Math.exp(-dt * 7);
+    this.kx *= kd;
+    this.kz *= kd;
 
     // sub-step so fast movement can never tunnel through a wall
-    const dist = Math.hypot(this.vx, this.vz) * dt;
+    const dist = Math.hypot(vx, vz) * dt;
     const steps = Math.max(1, Math.ceil(dist / 0.15));
     const pos = { x: this.x, z: this.z };
     for (let i = 0; i < steps; i++) {
-      pos.x += (this.vx * dt) / steps;
-      pos.z += (this.vz * dt) / steps;
+      pos.x += (vx * dt) / steps;
+      pos.z += (vz * dt) / steps;
       resolveCircle(maze, pos, PLAYER_RADIUS);
     }
     const realSpeed = Math.hypot(pos.x - this.x, pos.z - this.z) / Math.max(dt, 1e-4);

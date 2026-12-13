@@ -4,6 +4,7 @@ import { Input } from './input/Input';
 import { Ambience } from './audio/Ambience';
 import { VoiceTest } from './audio/VoiceTest';
 import { buildSettings } from './ui/SettingsPanel';
+import { Hud } from './ui/Hud';
 import { deviceInfo, guessPreset } from './render/presets';
 import { saveSettings, settings, type PresetName } from './settings';
 
@@ -40,8 +41,11 @@ function boot(): void {
 
   const input = new Input($('touch'), $('joy-base'), $('joy-knob'));
   const ambience = new Ambience();
+  const hud = new Hud();
   const cameraButton = $('btn-camera');
   cameraButton.textContent = settings.camera === 'fpp' ? 'FPP' : 'TPP';
+
+  const showHud = (on: boolean) => $('hud').classList.toggle('hidden', !on);
 
   const game = new Game(
     $<HTMLCanvasElement>('game'),
@@ -50,10 +54,18 @@ function boot(): void {
     ambience,
     {
       stats: $('stats'),
-      stamina: $('stamina-fill'),
       minimap: $<HTMLCanvasElement>('minimap'),
       cameraButton,
+      hud,
       toast,
+      onDeath: (floor) => {
+        input.enabled = false;
+        input.reset();
+        game.attackHeld = false;
+        $('dead-info').textContent = `You reached floor ${floor}. Try this floor again with a new layout and the items you had when you entered it.`;
+        $('dead').classList.remove('hidden');
+      },
+      setFade: (on) => $('fade').classList.toggle('on', on),
     },
     info.gpu,
   );
@@ -62,19 +74,33 @@ function boot(): void {
     Capacitor.isNativePlatform() ? 'Android app' : 'browser'
   }`;
 
-  // ----- title -----
+  // ----- loading, then the title -----
+  let ready = false;
+  game
+    .load((done, total) => ($('tap').textContent = `Loading… ${Math.round((done / total) * 100)}%`))
+    .then(() => {
+      ready = true;
+      $('tap').textContent = 'Tap to enter';
+    })
+    .catch((e: unknown) => {
+      $('tap').textContent = 'Could not load the game files. Check your connection and reopen.';
+      console.error(e);
+    });
+
   const enter = () => {
+    if (!ready) return;
     $('title').classList.add('hidden');
-    $('hud').classList.remove('hidden');
+    showHud(true);
     ambience.start(settings.volume);
     if (!Capacitor.isNativePlatform()) {
       document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => undefined);
       (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape').catch(() => undefined);
     }
     input.enabled = true;
-    game.playing = true;
+    game.state = 'play';
+    hud.showBanner(`FLOOR ${game.floorNo}`, 'Find 3 Rune Stones. When the bell tolls, stand on a blue sigil.', 4.5);
   };
-  $('title').addEventListener('pointerup', enter, { once: true });
+  $('title').addEventListener('pointerup', enter);
 
   // ----- HUD buttons -----
   const tap = (el: HTMLElement, fn: () => void) =>
@@ -97,26 +123,76 @@ function boot(): void {
     input.sprintToggle = !input.sprintToggle;
     sprintBtn.classList.toggle('on', input.sprintToggle);
   });
+  const attackBtn = $('btn-attack');
+  tap(attackBtn, () => {
+    game.attackHeld = true;
+    game.attack();
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) attackBtn.addEventListener(ev, () => (game.attackHeld = false));
+  tap($('btn-use'), () => game.interact());
+
+  // backpack slots: tap to use, hold to drop
+  document.querySelectorAll<HTMLButtonElement>('#slots .slot').forEach((el) => {
+    const slot = el.dataset.slot!;
+    let hold = 0;
+    let dropped = false;
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      dropped = false;
+      if (slot === 'w') {
+        toast('Your weapon. Walk over another to swap it.');
+        return;
+      }
+      hold = window.setTimeout(() => {
+        dropped = true;
+        game.dropSlot(Number(slot));
+      }, 500);
+    });
+    el.addEventListener('pointerup', (e) => {
+      e.stopPropagation();
+      clearTimeout(hold);
+      if (slot !== 'w' && !dropped) game.useSlot(Number(slot));
+    });
+    el.addEventListener('pointercancel', () => clearTimeout(hold));
+  });
+
+  // ----- death -----
+  $('btn-retry').onclick = () => {
+    $('dead').classList.add('hidden');
+    game.retry();
+    input.enabled = true;
+  };
+  $('btn-menu').onclick = () => {
+    $('dead').classList.add('hidden');
+    showHud(false);
+    game.newGame();
+    game.state = 'title';
+    $('title').classList.remove('hidden');
+  };
 
   // ----- settings -----
+  let before: Game['state'] = 'play';
   const openSettings = () => {
     refreshSettings();
     $('settings').classList.remove('hidden');
     input.enabled = false;
     input.reset();
-    game.playing = false;
+    game.attackHeld = false;
+    before = game.state;
+    if (game.state === 'play') game.state = 'pause';
   };
   const closeSettings = () => {
     $('settings').classList.add('hidden');
     input.enabled = true;
-    game.playing = true;
+    if (game.state === 'pause') game.state = before === 'play' ? 'play' : before;
   };
   tap($('btn-settings'), openSettings);
   $('btn-close').onclick = closeSettings;
   $('btn-newmaze').onclick = () => {
-    game.newMaze();
+    game.retry();
     closeSettings();
-    toast('A new labyrinth forms…');
+    toast('The floor forms anew…');
   };
   const refreshSettings = buildSettings($('settings-body'), (key) => {
     switch (key) {
@@ -169,6 +245,7 @@ function boot(): void {
     if (document.hidden) {
       ambience.suspend();
       input.reset();
+      game.attackHeld = false;
     } else ambience.resume();
   });
 

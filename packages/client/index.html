@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#000000" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>Labyrinth Dungeon</title>
-    <meta name="claude:search" content="A first-person and third-person 3D dungeon maze game with dark stone walls, flickering torchlight and glowing blue crossroads sigils. Walk the labyrinth with a touch joystick or WASD, switch camera view, and explore with a fog-of-war minimap. A maze crawler / survival-horror tech demo." />
+    <meta name="claude:search" content="A first-person and third-person 3D dungeon maze survival game. Explore dark torch-lit stone catacombs, fight skeleton monsters with a bat, sword, fire stick or grenades, collect three rune stones for the altar, and reach the stairway down. Every few minutes the labyrinth walls shift: stand on a glowing blue sigil or be crushed. Touch joystick or WASD controls." />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
@@ -14,21 +14,54 @@
     <div id="touch"></div>
     <div id="joy-base"><div id="joy-knob"></div></div>
 
+    <div id="vignette"></div>
+    <div id="hurt"></div>
     <div id="hud" class="hidden">
-      <pre id="stats"></pre>
-      <div id="stamina"><div id="stamina-fill"></div></div>
+      <div id="bars">
+        <div id="hp" class="bar"><div id="hp-fill" class="fill"></div><span id="hp-text"></span></div>
+        <div id="stamina" class="bar"><div id="stamina-fill" class="fill"></div><span id="stamina-label"></span></div>
+        <div id="torchbar" class="bar thin"><div id="torch-fill" class="fill"></div></div>
+        <pre id="stats"></pre>
+      </div>
+      <div id="top">
+        <div id="shift">⟳ 5:00</div>
+        <div id="objective"></div>
+      </div>
+      <div id="shift-big" class="hidden"></div>
       <canvas id="minimap"></canvas>
       <button id="btn-settings" class="hud-btn" aria-label="Settings">⚙</button>
+      <div id="slots">
+        <button class="slot weapon" data-slot="w"><span class="icon"></span><span class="sub"></span></button>
+        <button class="slot" data-slot="0"><span class="icon"></span><span class="sub"></span></button>
+        <button class="slot" data-slot="1"><span class="icon"></span><span class="sub"></span></button>
+        <button class="slot" data-slot="2"><span class="icon"></span><span class="sub"></span></button>
+      </div>
+      <button id="btn-use" class="hud-btn hidden" aria-label="Interact"><span></span></button>
+      <button id="btn-attack" class="hud-btn" aria-label="Attack">⚔</button>
       <button id="btn-camera" class="hud-btn" aria-label="Switch camera">FPP</button>
       <button id="btn-sprint" class="hud-btn" aria-label="Sprint toggle">🏃</button>
+    </div>
+    <div id="banner"><div class="big"></div><div class="small"></div></div>
+    <div id="fade"></div>
+
+    <div id="dead" class="overlay panel hidden">
+      <div class="panel-inner center">
+        <h2>You were lost in the labyrinth</h2>
+        <p id="dead-info" class="small"></p>
+        <div class="buttons center">
+          <button id="btn-menu">Main menu</button>
+          <button id="btn-retry" class="primary">Try again</button>
+        </div>
+      </div>
     </div>
 
     <div id="title" class="overlay">
       <div class="title-inner">
         <h1>LABYRINTH<br /><span>DUNGEON</span></h1>
-        <p class="sub">Phase 1 · Stone Catacombs</p>
-        <p class="tap">Tap to enter</p>
-        <p class="hint">Left thumb: move (push past the ring to sprint) · Right side: look · 📷 FPP/TPP</p>
+        <p class="sub">The Stone Catacombs</p>
+        <p class="tap" id="tap">Loading…</p>
+        <p class="hint">Find 3 Rune Stones · place them on the Altar · reach the stairway down<br />When the bell tolls, the walls move: stand on a blue sigil or be crushed</p>
+        <p class="hint">Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ attack · tap a slot to use it, hold to drop</p>
         <p id="version" class="version"></p>
       </div>
     </div>
@@ -38,7 +71,7 @@
         <h2>Settings</h2>
         <div id="settings-body"></div>
         <div class="buttons">
-          <button id="btn-newmaze">New maze</button>
+          <button id="btn-newmaze">Restart floor</button>
           <button id="btn-voice">Voice test</button>
           <button id="btn-close" class="primary">Resume</button>
         </div>

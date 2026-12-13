@@ -44,13 +44,13 @@ const CONTROLS: Control[] = [
   { key: 'showStats', label: 'Show performance stats', kind: 'check' },
   {
     key: 'mazeSize',
-    label: 'Maze size',
+    label: 'Start on',
     kind: 'select',
     options: [
       ['floor1', 'Floor 1 (17×17)'],
-      ['stress', 'Stress test (29×29)'],
+      ['stress', 'Floor 6 stress test (29×29)'],
     ],
-    note: 'Applies to the next maze',
+    note: 'Applies to the next new game (for testing speed on big floors)',
   },
 ];
 

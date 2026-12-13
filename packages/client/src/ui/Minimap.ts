@@ -1,4 +1,4 @@
-import { bfs, CELL, DIRS, FLAG_SCONCE, FLAG_SIGIL, hasWall, type Floor, N, E, S, W } from '@ld/shared';
+import { bfs, CELL, DIRS, FLAG_ALTAR, FLAG_SCONCE, FLAG_SIGIL, hasWall, type Floor, N, E, S, W } from '@ld/shared';
 
 /** Fog-of-war minimap (§14.2). Cells are revealed as the torch lights them. */
 export class Minimap {
@@ -7,6 +7,11 @@ export class Minimap {
   private dist: Int32Array;
   private lastCell = -1;
   private timer = 0;
+  /** Bell has rung: show every sigil, explored or not (§5.1). */
+  alert = false;
+  /** Open exit stairway cell, or -1. */
+  exitCell = -1;
+  private time = 0;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -18,7 +23,21 @@ export class Minimap {
     this.dist = new Int32Array(n);
   }
 
+  /** A Shift scrambles the map: forget what was explored (§5.2). */
+  wipe(): void {
+    this.explored.fill(0);
+    this.lastCell = -1;
+    this.timer = 0;
+  }
+
+  /** Force a redraw on the next update (walls changed). */
+  refresh(): void {
+    this.lastCell = -1;
+    this.timer = 0;
+  }
+
   update(dt: number, x: number, z: number, yaw: number): void {
+    this.time += dt;
     const m = this.floor.maze;
     const cell = Math.floor(z / CELL) * m.w + Math.floor(x / CELL);
     if (cell !== this.lastCell && cell >= 0 && cell < m.w * m.h) {
@@ -69,6 +88,29 @@ export class Minimap {
         }
         ctx.stroke();
       }
+    }
+    // sigils always shown once the bell rings, the altar is always known
+    const pulse = 0.6 + 0.4 * Math.sin(this.time * 6);
+    for (let i = 0; i < m.w * m.h; i++) {
+      const x = i % m.w;
+      const y = (i / m.w) | 0;
+      if (m.flags[i] & FLAG_ALTAR) {
+        ctx.fillStyle = '#e9c46a';
+        ctx.fillRect((x + 0.2) * s, (y + 0.2) * s, s * 0.6, s * 0.6);
+      } else if (this.alert && m.flags[i] & FLAG_SIGIL) {
+        ctx.fillStyle = `rgba(110,150,255,${pulse})`;
+        ctx.beginPath();
+        ctx.arc((x + 0.5) * s, (y + 0.5) * s, s * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    if (this.exitCell >= 0) {
+      const x = this.exitCell % m.w;
+      const y = (this.exitCell / m.w) | 0;
+      ctx.fillStyle = '#7dffb0';
+      ctx.beginPath();
+      ctx.arc((x + 0.5) * s, (y + 0.5) * s, s * (0.35 + 0.15 * pulse), 0, Math.PI * 2);
+      ctx.fill();
     }
     // player arrow
     const cx = (px / CELL) * s;

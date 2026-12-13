@@ -99,8 +99,8 @@ META      unlock starting kits, cosmetics, records → start a better run
 2. **Place prefab rooms** (§4.3): the Rune Altar near the center, 3 Rune Vaults far apart, Cache Nooks, and from Floor 2 Plate Gates, plus Sconce Halls.
 3. **Carve a maze** around them with a recursive backtracker, which gives long, winding corridors.
 4. **Braid:** remove dead ends (20% on Floor 1 down to 10% on Floor 6). Deeper floors keep more dead ends, which makes them harder.
-5. **Mark safe zones:** every junction cell (3 or 4 openings) plus the prefab sigils.
-6. **Safe-zone guarantee:** a breadth-first search from all sigils finds any cell more than *D_max* steps from one. The generator opens a wall near that cell to create a new junction and repeats until no such cell is left.
+5. **Mark safe zones (sparse, chosen):** sigils are *not* every junction (playtest: that made ~40 on Floor 1 and the Shift harmless). The altar is always one; the rest are picked by farthest-point sampling over path distance, about **one sigil per 65 cells** (≈5 on Floor 1, ≈14 on Floor 6), each on a cell with at least 3 openings.
+6. **Safe-zone guarantee:** a breadth-first search from all sigils finds any cell more than *D_max* steps from one. The generator first opens unlocked walls on that path to shorten it, and only if that fails adds one more junction sigil near the worst cell. It repeats until no such cell is left.
 7. **Validate:** everything is connected, runes, altar and exit candidates are reachable, and the guarantee holds. If not, retry with the next seed.
 8. **Populate:** items, wall sconces, monster spawn points and Lore Stone.
 
@@ -119,15 +119,15 @@ META      unlock starting kits, cosmetics, records → start a better run
 All prefab rooms are **anchors**: they never change during a shift.
 
 ### 4.4 Floor progression
-| Floor | World | Grid | Size | Shift timer (Normal) | Max steps to a sigil | Mob cap (solo) | Items at start | What's new |
+| Floor | World | Grid | Size | Shift timer (Normal) | Max steps to a sigil (D_max) | Mob cap (solo) | Items at start | What's new |
 |---|---|---|---|---|---|---|---|---|
-| 1 | Stone Catacombs | 17×17 | 68 m | 5:00 (first-ever game: 3:00) | 6 | 6 | 14 | Crawlers, Spiders. From the 2nd shift: Shades, Stone Golem |
-| 2 | Hedge Maze | 21×21 | 84 m | 5:00 | 7 | 8 | 18 | Wolves, Vine Stalker, thorns, burnable hedges, pressure plates |
-| 3 | Bone Ossuary | 23×23 | 92 m | 4:30 | 7 | 10 | 20 | Skeletons, whisper lures, cracked sigils, **the Warden** |
-| 4 | Energy Field Grid | 25×25 | 100 m | 4:30 | 8 | 12 | 22 | Shock walls, drones, Phase Wraith, twin levers |
-| 5 | Frozen Crypt | 27×27 | 108 m | 4:00 | 8 | 14 | 24 | Cold meter, slippery ice, Frost Bats, Ice Golem |
-| 6 | Magma Forge | 29×29 | 116 m | 4:00 | 9 | 16 | 26 | Lava vents, Ember Imps, Magma Golem, **Warden showdown** |
-| 7 | **Nightmare: Convergence** | 63×63 (9 regions) | 252 m | 3:30 per region, staggered | 9 | 24 active | ~90 | Everything, plus The Turn and The Heart (§7) |
+| 1 | Stone Catacombs | 17×17 | 68 m | 5:00 (first-ever game: 3:00) | 16 | 6 | 14 | Crawlers, Spiders. From the 2nd shift: Shades, Stone Golem |
+| 2 | Hedge Maze | 21×21 | 84 m | 5:00 | 16 | 8 | 18 | Wolves, Vine Stalker, thorns, burnable hedges, pressure plates |
+| 3 | Bone Ossuary | 23×23 | 92 m | 4:30 | 17 | 10 | 20 | Skeletons, whisper lures, cracked sigils, **the Warden** |
+| 4 | Energy Field Grid | 25×25 | 100 m | 4:30 | 17 | 12 | 22 | Shock walls, drones, Phase Wraith, twin levers |
+| 5 | Frozen Crypt | 27×27 | 108 m | 4:00 | 18 | 14 | 24 | Cold meter, slippery ice, Frost Bats, Ice Golem |
+| 6 | Magma Forge | 29×29 | 116 m | 4:00 | 18 | 16 | 26 | Lava vents, Ember Imps, Magma Golem, **Warden showdown** |
+| 7 | **Nightmare: Convergence** | 63×63 (9 regions) | 252 m | 3:30 per region, staggered | 18 | 24 active | ~90 | Everything, plus The Turn and The Heart (§7) |
 
 ---
 
@@ -161,7 +161,9 @@ All prefab rooms are **anchors**: they never change during a shift.
 
 ### 5.4 Fairness and anti-camping
 - **Telegraphing:** a 60 s rumble, a 30 s bell, glowing sigils and a countdown. Players are never surprised.
-- **Guarantee:** a sigil is always within *D_max* steps (6–9 cells, about 25–40 s of walking).
+- **Guarantee:** a sigil is always within *D_max* steps (16–18 cells, about 15–20 s of sprinting, 30–40 s of walking). The bell at T − 30 s is the cue to start moving, not to take one step.
+- **Runes done = short wait:** placing the third rune cuts the shift timer to 40 s if more is left, so the way down opens soon.
+- **Missed exit:** if the exit window closes before you reach the stairs, the next shift opens a new stairway somewhere else. You lose time, not the floor.
 - **No point in camping:** runes, caches and most loot are in corridors and dead ends, and the exit window forces movement.
 - **Cracked sigils (Floor 3+):** 20% of sigils go dark at T − 10 s, so you can't always stay on the nearest one.
 - **Desperate monsters:** during the warning, monsters path toward players standing on sigils.
@@ -469,6 +471,8 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 | Ember Imp | Magma | 25 | 5.0 | 10 fireball (12 m range) | Keeps its distance. Explodes on death (20 damage, 2 m) |
 | Magma Golem | Magma (shift-spawn) | 250 | 2.0 | 32 + burn | Leaves a lava trail that lasts 4 s |
 
+**Current build (Floors 1–6 all use the Catacombs look until the other worlds are made):** the roster is three KayKit skeletons. **Bone Crawler** (30 HP, fast, weak to blunt), **Grave Stalker** (45 HP, fastest, sees farther, weak to fire) and **Bone Knight** (140 HP, slow, steps out of the walls at each shift, takes half crush damage, weak to explosives). The table above stays the target roster.
+
 **Elites:** a world monster with +100% HP and glowing eyes. One guards a Rune Vault on every floor, and they guard the anchors in Nightmare. They drop Uncommon+ loot.
 
 ### 11.3 The Warden (recurring hunter)
@@ -632,7 +636,7 @@ Pause: Resume · Settings · Controls · Leave (confirm). Back button = pause.
   - Kenney: UI, icons, sounds
   - Poly Haven: textures, scaled down
   - plus procedural generation in code
-  - Every asset is logged in `ASSETS.md` with its source and license.
+  - Every asset is logged in `ASSETS.md` with its source and license. In use now: KayKit Adventurers (hero, sword, bomb) and KayKit Skeletons (monsters, all animations), packed by `tools/build-models.mjs`.
   - Mixamo and paid packs are avoided to keep licensing simple.
 
 ---

@@ -11,9 +11,12 @@
     "build": "npm run build -w @ld/client",
     "typecheck": "tsc -p packages/shared && tsc -p packages/client",
     "test": "vitest run",
-    "android:sync": "npm run build && npm run cap:sync -w @ld/client"
+    "android:sync": "npm run build && npm run cap:sync -w @ld/client",
+    "models": "node tools/build-models.mjs"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
