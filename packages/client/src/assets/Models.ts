@@ -36,11 +36,17 @@ export class Models {
 
   async load(onProgress?: (done: number, total: number) => void): Promise<void> {
     const loader = new GLTFLoader();
+    // decode textures through <img> rather than fetch(): some hosts' security policy allows blob: images
+    // but not fetching them, and on a phone the cost is the same for these few small textures
+    loader.register((parser) => {
+      parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+      return { name: 'ld_img_textures' };
+    });
     const files = ['anims', ...CHARACTERS, 'props'];
     let done = 0;
     const results = await Promise.all(
       files.map((f) =>
-        loader.loadAsync(`./models/${f}.glb`).then((g) => {
+        fetchModel(loader, f).then((g) => {
           onProgress?.(++done, files.length);
           return [f, g] as const;
         }),
@@ -162,4 +168,20 @@ export class Models {
   static bone(root: THREE.Object3D, name: 'handslotr' | 'handslotl' | 'head'): THREE.Object3D | undefined {
     return root.getObjectByName(name);
   }
+}
+
+/**
+ * The app loads ./models/NAME.glb. Web hosts that can't serve .glb get ./models/NAME.json instead,
+ * {"glb": "<base64>"} made by tools/glb-to-json.mjs: fetched as the page's own file and parsed here,
+ * so the loader never needs fetch() on data: or blob: addresses.
+ */
+async function fetchModel(loader: GLTFLoader, name: string) {
+  if (__MODEL_EXT__ === 'glb') return loader.loadAsync(`./models/${name}.glb`);
+  const res = await fetch(`./models/${name}.json`);
+  if (!res.ok) throw new Error(`models/${name}.json: HTTP ${res.status}`);
+  const { glb } = (await res.json()) as { glb: string };
+  const bin = atob(glb);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return loader.parseAsync(bytes.buffer, './models/');
 }

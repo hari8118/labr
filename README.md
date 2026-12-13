@@ -40,6 +40,7 @@ npm install
 npm run dev        # http://localhost:5173 (also reachable from a phone on the same Wi-Fi)
 npm test           # maze, sigils, Shift re-layout, item placement and collision tests
 npm run models     # rebuild the 3D models from the KayKit packs (see ASSETS.md)
+npm run build:web-json  # web build for hosts that refuse .glb files (models wrapped as .json)
 npm run typecheck
 npm run build
 ```

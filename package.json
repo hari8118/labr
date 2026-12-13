@@ -12,7 +12,8 @@
     "typecheck": "tsc -p packages/shared && tsc -p packages/client",
     "test": "vitest run",
     "android:sync": "npm run build && npm run cap:sync -w @ld/client",
-    "models": "node tools/build-models.mjs"
+    "models": "node tools/build-models.mjs",
+    "build:web-json": "MODEL_EXT=json npm run build && node tools/glb-to-json.mjs packages/client/dist/models"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",
