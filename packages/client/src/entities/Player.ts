@@ -44,6 +44,8 @@ export class Player {
   invulnerable = 0;
   /** Head-bob phase, advanced by walking. */
   bob = 0;
+  /** Stamina regeneration multiplier from what you carry (§8.1: medium −10%, heavy −20%). */
+  regenFactor = 1;
   onFootstep?: (sprinting: boolean) => void;
   private restTimer = 0;
   private lastStepSign = 1;
@@ -122,7 +124,7 @@ export class Player {
       this.restTimer += dt;
       if (this.restTimer >= STAMINA_REGEN_DELAY) {
         // catching your breath is slower while moving
-        const regen = STAMINA_REGEN * (moving ? 0.6 : 1);
+        const regen = STAMINA_REGEN * this.regenFactor * (moving ? 0.6 : 1);
         this.stamina = Math.min(STAMINA_MAX, this.stamina + regen * dt);
       }
     }

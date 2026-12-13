@@ -13,7 +13,8 @@
     "test": "vitest run",
     "android:sync": "npm run build && npm run cap:sync -w @ld/client",
     "models": "node tools/build-models.mjs",
-    "build:web-json": "MODEL_EXT=json npm run build && node tools/glb-to-json.mjs packages/client/dist/models"
+    "build:web-json": "MODEL_EXT=json npm run build && node tools/glb-to-json.mjs packages/client/dist/models",
+    "test:long": "LD_SEEDS=10000 vitest run packages/shared/test/maze.test.ts"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

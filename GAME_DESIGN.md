@@ -156,7 +156,7 @@ All prefab rooms are **anchors**: they never change during a shift.
 1. **Fixed set** = all lit sigils + all prefab rooms + altar + exit.
 2. Generate a new maze over all other cells (same steps as §4.2, new seed).
 3. Make sure every fixed sigil still has at least 3 openings (open extra walls if needed).
-4. Run the safe-zone guarantee and connectivity check again (retry with a new seed if it fails, which is rare).
+4. Run the safe-zone guarantee and connectivity check again. Cells too far from a sigil are fixed by opening single walls; if a whole pocket is far away, the shortest route through changeable walls is opened instead. That always works, because locked walls never change and the floor's first layout already covered every cell. A new seed is tried only if all of this fails (never seen in 10,000-seed tests).
 5. In co-op, the server sends the **new layout** to everyone as a tiny bitset (§21.4), and all clients animate the same change.
 
 ### 5.4 Fairness and anti-camping
@@ -288,6 +288,7 @@ simulates regions with players in them. Nightmare uses 256 px textures on Low an
 | Walk / sprint / crouch speed | 3.5 / 6.0 / 1.8 m/s |
 | Size | Radius 0.35 m, eye height 1.65 m |
 | Weight effect | Medium item −10%, heavy item −20% stamina regeneration |
+| Tired (play-test change) | Below 30% stamina your legs get heavy: speed falls to 60% at 0. At 0, sprint is locked until stamina is back to 35. Swinging costs stamina, and a swing without enough is weak (half damage) |
 
 ### 8.2 Noise and visibility (the torch trade-off)
 | Action | Noise radius (measured along paths) |
@@ -570,7 +571,7 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 | Joystick (left 45% of screen) | Appears where the thumb touches. **Push to the outer ring = sprint** |
 | Look (right side) | Drag to look. Adjustable sensitivity. Optional gyroscope aiming |
 | ⚔ Attack | Tap = attack. Hold 0.6 s = heavy attack |
-| 🧨 Throw | Hold = aim arc, release = throw, drag off = cancel |
+| 🧨 Throw | Hold = aim arc (drag to turn), release = throw, release on ✖ = cancel. Throws a Grenade, or the Fire Stick if you have no grenade |
 | ✋ Interact | Contextual, appears only when relevant: pick up, open, pull, revive (hold), place rune, light sconce, chalk |
 | ⬇ Crouch / 🏃 Sprint | Toggles (sprint also on the joystick) |
 | 📷 Camera | Tap = FPP/TPP. Long-press = shoulder swap |
@@ -968,7 +969,7 @@ risk entirely. Seeds are still used for solo, Daily and replays.
 ## 26. Flaws found in earlier drafts, and how this version fixes them
 1. **Nothing happens for 5 minutes on a first play**, so new players get bored before they learn the core mechanic. → The first-ever shift comes at 3:00, and the shift timeline adds 60 s and 30 s warnings.
 2. **Camping on sigils** could make the game trivial. → Loot sits in corridors and dead ends, sigil healing is capped at 50%, cracked sigils from Floor 3, monsters target sigil campers during warnings, and the exit window forces movement.
-3. **Unfair crushes** (no sigil nearby). → A generation guarantee: a sigil is always within 6–9 steps, and the pre-shift cues are strong.
+3. **Unfair crushes** (no sigil nearby). → A generation guarantee: a sigil is always within 16–18 steps (§5.4), and the pre-shift cues are strong.
 4. **Unclear what "being in a corridor" means.** → A precise rule: the character's center must be in a lit sigil cell (0.3 m grace), with visible crush pillars.
 5. **Co-op puzzles would break solo.** → Every co-op puzzle has a solo version (Stone Block, timed lever).
 6. **Solo had no answer to being downed.** → Second Wind once per floor.

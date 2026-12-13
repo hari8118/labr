@@ -72,6 +72,12 @@ export class Inventory {
     return old;
   }
 
+  /** Empty the main hand (the weapon was thrown). */
+  unequip(): void {
+    this.weapon = 'fists';
+    this.durability = Infinity;
+  }
+
   /** One swing landed. Returns true if the weapon broke. */
   wear(): boolean {
     if (this.weapon === 'fists') return false;

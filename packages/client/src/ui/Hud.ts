@@ -24,7 +24,12 @@ export class Hud {
   private hurt = $('hurt');
   private banner = $('banner');
   private slots = [...document.querySelectorAll<HTMLButtonElement>('#slots .slot')];
+  private pips = [...document.querySelectorAll<HTMLElement>('#slots .slot.weapon .pips i')];
+  private dmgDir = $('dmg-dir');
+  private guideEl = $('guide');
+  private throwBtn = $('btn-throw');
   private hurtLevel = 0;
+  private dmgLevel = 0;
   private bannerTimer = 0;
 
   private set(key: string, value: string, apply: () => void): void {
@@ -78,12 +83,15 @@ export class Hud {
   inventory(inv: Inventory): void {
     const w = inv.weapon;
     const wd = WEAPONS[w];
-    const wkey = `${w}|${inv.durability}`;
-    this.set('slot-w', wkey, () => {
+    // durability as 5 pips (§14.2); fists never wear out
+    const pips = Number.isFinite(inv.durability) ? Math.max(1, Math.ceil((inv.durability / wd.durability) * 5)) : 0;
+    this.set('slot-w', `${w}|${pips}`, () => {
       const el = this.slots[0];
       el.querySelector('.icon')!.textContent = WEAPON_ICON[w];
-      el.querySelector('.sub')!.textContent = Number.isFinite(inv.durability) ? `${inv.durability}` : '';
-      el.title = wd.name;
+      this.pips.forEach((pip, i) => pip.classList.toggle('on', i < pips));
+      el.classList.toggle('worn', pips > 0 && pips <= 1);
+      el.querySelector('.pips')!.classList.toggle('hidden', pips === 0);
+      el.title = Number.isFinite(inv.durability) ? `${wd.name} (${inv.durability} hits left)` : wd.name;
     });
     inv.pack.forEach((s, i) => {
       const key = s ? `${s.kind}|${s.count}` : '-';
@@ -116,8 +124,42 @@ export class Hud {
     this.set('atk', `${ready}`, () => this.attack.classList.toggle('cool', !ready));
   }
 
-  damage(amount: number): void {
+  /** Red screen edges, and an arc on the side the hit came from (angle: radians, left positive). */
+  damage(amount: number, angle: number | null = null): void {
     this.hurtLevel = Math.min(1, this.hurtLevel + 0.35 + amount / 60);
+    if (angle !== null) {
+      this.dmgDir.style.transform = `rotate(${((-angle * 180) / Math.PI).toFixed(0)}deg)`;
+      this.dmgLevel = 1;
+      this.dmgDir.style.opacity = '1';
+    }
+  }
+
+  /** The attack button fills up while a heavy attack charges. */
+  attackCharge(level: number): void {
+    const k = level <= 0 ? 0 : Math.round(level * 20) / 20;
+    this.set('charge', `${k}`, () => {
+      this.attack.style.setProperty('--charge', `${k * 360}deg`);
+      this.attack.classList.toggle('charging', k > 0);
+      this.attack.classList.toggle('charged', k >= 1);
+    });
+  }
+
+  /** The Throw button shows what it will throw, and hides when there is nothing. */
+  throwable(kind: 'grenade' | 'firestick' | null, aiming: boolean): void {
+    this.set('throw', `${kind}|${aiming}`, () => {
+      this.throwBtn.classList.toggle('hidden', !kind);
+      this.throwBtn.classList.toggle('on', aiming);
+      if (kind) this.throwBtn.textContent = ITEMS[kind].icon;
+    });
+  }
+
+  /** The tutorial arrow toward the nearest sigil (angle: radians, left positive), or null to hide it. */
+  guide(angle: number | null): void {
+    const deg = angle === null ? null : Math.round((angle * 180) / Math.PI / 5) * 5;
+    this.set('guide', `${deg}`, () => {
+      this.guideEl.classList.toggle('hidden', deg === null);
+      if (deg !== null) this.guideEl.querySelector('i')!.style.transform = `rotate(${-deg}deg)`;
+    });
   }
 
   showBanner(big: string, small = '', seconds = 3): void {
@@ -128,6 +170,10 @@ export class Hud {
   }
 
   update(dt: number): void {
+    if (this.dmgLevel > 0) {
+      this.dmgLevel = Math.max(0, this.dmgLevel - dt * 1.1);
+      this.dmgDir.style.opacity = this.dmgLevel.toFixed(2);
+    }
     if (this.hurtLevel > 0) {
       this.hurtLevel = Math.max(0, this.hurtLevel - dt * 1.6);
       this.hurt.style.opacity = this.hurtLevel.toFixed(2);
@@ -140,8 +186,9 @@ export class Hud {
 
   reset(): void {
     this.last.clear();
-    this.hurtLevel = 0;
+    this.hurtLevel = this.dmgLevel = 0;
     this.hurt.style.opacity = '0';
+    this.dmgDir.style.opacity = '0';
     this.banner.classList.remove('show');
   }
 }

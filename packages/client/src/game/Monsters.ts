@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  afterWeakness,
   bfs,
   CELL,
   DIRS,
@@ -8,6 +9,7 @@ import {
   FLAG_ROOM,
   FLAG_SIGIL,
   hasWall,
+  MONSTER_RULES,
   MONSTERS,
   raycastWalls,
   resolveCircle,
@@ -74,6 +76,9 @@ export class Monster {
   sinking = 0;
   /** Current walking speed (drives the animation). */
   moveSpeed = 0;
+  /** Seconds spent far from the player, out of sight (recycled after a while, §11.4). */
+  farFor = 0;
+  recycled = false;
 
   constructor(
     readonly id: number,
@@ -161,6 +166,12 @@ export class Monsters {
     this.list = [];
   }
 
+  /** Remove a monster at once, without a death (shader warm-up stand-ins). */
+  discard(m: Monster): void {
+    this.removeMonster(m);
+    this.list = this.list.filter((x) => x !== m);
+  }
+
   private removeMonster(m: Monster): void {
     m.avatar.model.traverse((c) => this.models.release(c));
     this.models.release(m.avatar.model);
@@ -170,7 +181,7 @@ export class Monsters {
   /** Damage from the player. Returns true if it killed the monster. */
   damage(m: Monster, amount: number, type: DamageType, fromX: number, fromZ: number, knockback: number): boolean {
     if (!m.alive) return false;
-    const dmg = amount * (m.def.weak[type] ?? 1);
+    const dmg = afterWeakness(m.def, amount, type);
     m.hp -= dmg;
     if (m.hp <= 0) {
       this.kill(m);
@@ -267,9 +278,19 @@ export class Monsters {
         }
       }
       if (m.cooldown > 0) m.cooldown -= dt;
+      // far, unseen monsters are recycled to free the slot for one nearer the action (§11.4)
+      const steps = w.playerDist[m.cellY * maze.w + m.cellX];
+      const remote = steps < 0 || steps > MONSTER_RULES.recycleSteps;
+      m.farFor = remote && !m.elite && m.state !== 'guard' && m.state !== 'chase' ? m.farFor + dt : 0;
+      if (m.farFor >= MONSTER_RULES.recycleAfter) {
+        m.recycled = true;
+        continue;
+      }
       m.thinkTimer -= dt;
       if (m.thinkTimer <= 0) {
-        m.thinkTimer = 0.2;
+        // distant monsters think once a second, near ones five times a second (§19.6)
+        const far = Math.hypot(w.px - m.x, w.pz - m.z) > MONSTER_RULES.farRange;
+        m.thinkTimer = far ? MONSTER_RULES.farThink : MONSTER_RULES.think;
         this.think(m, w, rng);
       }
       this.act(m, dt, w);
@@ -277,7 +298,7 @@ export class Monsters {
     }
     this.separate(maze);
     // remove the fallen
-    const gone = this.list.filter((m) => m.state === 'dead' && m.removeAt <= 0);
+    const gone = this.list.filter((m) => m.recycled || (m.state === 'dead' && m.removeAt <= 0));
     if (gone.length) {
       gone.forEach((m) => this.removeMonster(m));
       this.list = this.list.filter((m) => !gone.includes(m));

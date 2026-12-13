@@ -10,6 +10,7 @@
     "cap:sync": "cap sync android"
   },
   "dependencies": {
+    "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@ld/shared": "*",
     "three": "^0.187.0"

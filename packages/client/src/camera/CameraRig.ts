@@ -4,7 +4,7 @@ import type { Player } from '../entities/Player';
 
 export type CameraMode = 'fpp' | 'tpp';
 
-const TPP = { right: 0.6, height: 1.8, back: 2.9, fov: 70, pad: 0.25 };
+const TPP = { right: 0.6, height: 1.8, back: 2.6, fov: 70, pad: 0.25 };
 
 /**
  * First-person / third-person camera with a 0.3 s blend (§8.5).

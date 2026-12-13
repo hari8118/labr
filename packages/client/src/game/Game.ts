@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import {
   bfs,
   CELL,
+  crushDamage,
   DIRS,
   DX,
   DY,
+  ELITE_LOOT,
+  FIRE_STICK,
   FIRST_SHIFT_SECONDS,
   FLAG_SIGIL,
   FLAG_ROOM,
@@ -12,12 +15,14 @@ import {
   floorSpec,
   generateFloor,
   GRENADE,
+  grenadeDamage,
   hasWall,
-  HERBS_HEAL,
+  HEALS,
+  HEAVY_ATTACK,
   inBounds,
   isLocked,
   ITEMS,
-  MEDKIT_HEAL,
+  meleeDamage,
   N,
   openings,
   placeItems,
@@ -30,11 +35,17 @@ import {
   Rng,
   RUNES_DONE_SHIFT_SECONDS,
   scatterItems,
+  SECOND_WIND,
   setWall,
   SHIFT,
+  staminaRegenFactor,
+  swingKnockback,
+  swingStamina,
+  THROW,
   TORCH_BURN,
   unionMaze,
   WALL_H,
+  WALL_T,
   WEAPONS,
   type Dir,
   type Floor,
@@ -80,21 +91,42 @@ export interface GameUi {
 
 type ShiftPhase = 'calm' | 'moving';
 
-interface Grenade {
+export type ThrowKind = 'grenade' | 'firestick';
+
+/** Something in flight: a grenade (bounces, explodes when the fuse runs out) or a fire stick (lands and burns). */
+interface Thrown {
+  kind: ThrowKind;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
+  /** Grenade: fuse left. Fire stick: time in the air. */
   fuse: number;
-  mesh: THREE.Object3D;
+  /** Unsimulated time (physics runs in fixed steps, the same as the aim preview). */
+  acc: number;
+  landed: boolean;
+  mesh: THREE.Object3D | null;
+}
+
+/** A thrown fire stick burning on the floor (§9.2): lights the area and sets monsters alight. */
+interface FirePool {
+  x: number;
+  z: number;
+  t: number;
+  emit: number;
+  glow: THREE.Sprite;
 }
 
 const TORCH_RADIUS = 10;
 const SCONCE_RADIUS = 9;
 const FOG_COLOR = 0x050403;
 const SEEN_SHIFT_KEY = 'ld.seenShift';
+/** Physics step for thrown things: the aim preview uses the same one, so the arc is exact. */
+const THROW_STEP = 1 / 60;
+const ARC_POINTS = 64;
+const FIRE_POOL_COLOR = 0xff7a2a;
 
 function vibrate(p: number | number[]): void {
   try {
@@ -118,8 +150,6 @@ export class Game {
   /** 'title' (attract mode), 'play', 'pause', 'dead', 'transition'. */
   state: 'title' | 'play' | 'pause' | 'dead' | 'transition' = 'title';
   loaded = false;
-  /** The attack button is being held: keep swinging. */
-  attackHeld = false;
 
   private mask = new LightMask();
   private models: Models;
@@ -162,8 +192,21 @@ export class Game {
   private playerDist = new Int32Array(1);
   private flowCell = -1;
   private flowDirty = true;
-  private grenades: Grenade[] = [];
-  private healPool = 0;
+  private thrown: Thrown[] = [];
+  private pools: FirePool[] = [];
+  /** Healing over time (§9.6): Medkit 60 over 2 s, Herbs 20 over 5 s. */
+  private heals: { left: number; rate: number }[] = [];
+  /** Second Wind (§8.3): seconds left lying downed, 0 when standing. */
+  private downed = 0;
+  private downedShown = -1;
+  /** 0..1: how far the camera has sunk (downed or dead). */
+  private downView = 0;
+  /** Sigil campers draw monsters during the warning (§5.4). */
+  private campTimer = 0;
+  /** First game ever: an arrow points to the nearest sigil during the first warning. */
+  private tutorial = false;
+  private sigilDist = new Int32Array(1);
+  private sigilFrom = -1;
   // the Shift
   private shiftPhase: ShiftPhase = 'calm';
   private shiftTimer = 300;
@@ -174,8 +217,20 @@ export class Game {
   private shiftNext: Maze | null = null;
   private shiftFlags = { rumble: false, bell: false, slam: false, damage: false, lastTick: 99 };
   // combat
-  private swing: { t: number; hitAt: number; dur: number; done: boolean; weak: boolean; kind: WeaponKind } | null = null;
+  private swing: { t: number; hitAt: number; dur: number; done: boolean; weak: boolean; heavy: boolean; kind: WeaponKind } | null = null;
   private attackCooldown = 0;
+  /** Attack held down (§14.1: tap = attack, hold 0.6 s = heavy attack) and for how long. */
+  private attackDown = false;
+  private chargeT = 0;
+  /** A tap during a swing waits this long for the swing to end (input buffering). */
+  private queued = 0;
+  private queuedHeavy = false;
+  /** Throw held down: aiming with the arc preview (§9.3). */
+  private aiming: ThrowKind | null = null;
+  private arc: THREE.Points;
+  private arcRing: THREE.Mesh;
+  /** The light slot a burning fire pool has borrowed from the wall sconces, or -1. */
+  private poolSlot = -1;
   private shake = 0;
   private hitStop = 0;
   private flash = 0;
@@ -216,9 +271,25 @@ export class Game {
     this.scene.add(this.particles.points);
     this.models = new Models(this.mask);
 
+    // the throw preview: a dotted arc and a ring the size of the blast (§9.3)
+    const arcGeo = new THREE.BufferGeometry();
+    arcGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC_POINTS * 3), 3));
+    this.arc = new THREE.Points(
+      arcGeo,
+      new THREE.PointsMaterial({ map: this.glowTex, color: 0xffd7a0, size: 0.22, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }),
+    );
+    this.arc.frustumCulled = false;
+    this.arcRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.82, 1, 48).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffa050, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide, fog: false }),
+    );
+    this.arc.visible = this.arcRing.visible = false;
+    this.scene.add(this.arc, this.arcRing);
+
     this.player.onFootstep = (sprint) => this.onFootstep(sprint);
     input.onCameraKey = () => this.toggleCamera();
-    input.onKey = (code) => this.onKey(code);
+    input.onKey = (code) => this.onKey(code, true);
+    input.onKeyUp = (code) => this.onKey(code, false);
 
     this.applyPreset(initialPreset, false);
     window.addEventListener('resize', () => (this.needsResize = true));
@@ -276,7 +347,7 @@ export class Game {
       this.models.setPreset(p);
       this.art.setPreset(p);
       // items keep their old materials otherwise
-      const keep = this.items.list.map((i) => ({ kind: i.kind, x: i.x, z: i.z, count: i.count, durability: i.durability }));
+      const keep = this.items.list.map((i) => ({ kind: i.kind, x: i.x, z: i.z, count: i.count, durability: i.durability, touched: i.touched }));
       this.items.clear();
       keep.forEach((k) => this.items.add(k.kind, k.x, k.z, k));
       const w = this.inv.weapon;
@@ -284,6 +355,7 @@ export class Game {
       this.avatar.setWeapon(w);
     }
     if (rebuildWorld && this.floor) this.buildWorld();
+    if (this.loaded && this.floor) this.warmUp();
   }
 
   /** A whole new run from floor 1 (or 6 for the stress test). */
@@ -303,11 +375,15 @@ export class Game {
     this.inv.takeRunes();
     this.checkpoint = this.inv.save();
     this.secondWind = true;
+    this.downed = 0;
+    this.downView = 0;
     this.runesPlaced = 0;
-    this.grenades.forEach((g) => g.mesh.removeFromParent());
-    this.grenades = [];
+    this.clearThrown();
+    this.cancelInput();
     this.swing = null;
-    this.healPool = 0;
+    this.attackCooldown = 0;
+    this.heals = [];
+    this.campTimer = 0;
     this.shiftPhase = 'calm';
     this.shiftIndex = 0;
     this.shiftNext = this.shiftUnion = null;
@@ -319,6 +395,7 @@ export class Game {
       /* no storage */
     }
     this.shiftTimer = n === 1 && first ? FIRST_SHIFT_SECONDS : this.spec.shiftSeconds;
+    this.tutorial = n === 1 && first;
     this.spawnTimer = 25 + this.rng.next() * 15;
 
     const { x, y } = this.floor.spawn;
@@ -336,6 +413,51 @@ export class Game {
     this.avatar.revive();
     this.avatar.setWeapon(this.inv.weapon);
     this.vm.setWeapon(this.inv.weapon);
+    this.warmUp();
+  }
+
+  /**
+   * Shader warm-up (§20.3.4): compile every material the floor can show before play, so nothing
+   * stutters the first time a monster rises, an item drops or the stairway opens. Hidden objects,
+   * every monster kind, every item and both view-model weapons are shown for one compile.
+   */
+  private warmUp(): void {
+    const hidden: THREE.Object3D[] = [];
+    const unhide = (root: THREE.Object3D) =>
+      root.traverse((o) => {
+        if (!o.visible) {
+          hidden.push(o);
+          o.visible = true;
+        }
+      });
+    const m = this.floor.maze;
+    const cell = this.floor.spawn.y * m.w + this.floor.spawn.x;
+    const temp = new THREE.Group();
+    const stand: Monster[] = (['crawler', 'stalker', 'knight'] as MonsterKind[]).map((k) => this.monsters.spawn(k, cell, m));
+    const items = (Object.keys(ITEMS) as ItemKind[]).map((k) => this.art.mesh(k));
+    items.forEach((o) => temp.add(o));
+    const vmItems = (['bat', 'sword', 'firestick', 'grenade'] as ItemKind[]).map((k) => this.art.mesh(k, true));
+    vmItems.forEach((o) => this.vm.scene.add(o));
+    const stair = new ExitStair(cell, m.w, this.preset, this.mask);
+    temp.add(stair.group);
+    const pool = this.art.glow(FIRE_POOL_COLOR, 1);
+    temp.add(pool);
+    this.scene.add(temp);
+    unhide(this.scene);
+    unhide(this.vm.scene);
+    this.scene.updateMatrixWorld(true);
+    this.renderer.compile(this.scene, this.camera);
+    this.renderer.compile(this.vm.scene, this.camera);
+    hidden.forEach((o) => (o.visible = false));
+    stand.forEach((x) => this.monsters.discard(x));
+    temp.removeFromParent();
+    items.forEach((o) => this.art.release(o));
+    vmItems.forEach((o) => {
+      o.removeFromParent();
+      this.art.release(o);
+    });
+    stair.dispose();
+    pool.material.dispose();
   }
 
   private buildWorld(): void {
@@ -353,10 +475,12 @@ export class Game {
     this.scene.add(this.altar.group);
     this.sconceDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
     this.playerDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
+    this.sigilDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
+    this.sigilFrom = -1;
     this.slotSconce.fill(-1);
+    this.poolSlot = -1;
     this.lastPlayerCell = -1;
     this.flowDirty = true;
-    this.renderer.compile(this.scene, this.camera); // shader warm-up (§20.3.4)
   }
 
   /** Runes, loose items and the first monsters. */
@@ -464,12 +588,14 @@ export class Game {
     const simDt = this.hitStop > 0 ? dt * 0.15 : dt;
     if (this.hitStop > 0) this.hitStop -= dt;
 
+    // heavier weapons slow stamina recovery (§8.1)
+    p.regenFactor = staminaRegenFactor(this.inv.weapon);
     if (playing) {
       const look = this.input.consumeLook();
       const k = 0.0042 * settings.sensitivity;
       p.yaw -= look.dx * k;
       p.pitch -= look.dy * k * (settings.invertY ? -1 : 1);
-      p.update(simDt, this.input.movement(), this.maze);
+      p.update(simDt, this.downed > 0 ? { x: 0, y: 0, sprint: false } : this.input.movement(), this.maze);
     } else if (this.state === 'title') {
       p.yaw += dt * 0.15;
       p.update(dt, { x: 0, y: 0, sprint: false }, this.maze);
@@ -489,13 +615,24 @@ export class Game {
     }
     if (playing) {
       this.updateCombat(simDt);
+      this.updateAim();
       this.updateInteraction();
       this.updateSurvival(dt);
+      this.updateDowned(dt);
+      this.updateCampers(dt);
     }
-    this.updateGrenades(simDt);
+    this.updateThrown(simDt);
+    this.updatePools(simDt);
 
     // camera, bodies, view model
     this.rig.update(dt, p, this.maze);
+    // downed or dead: the view sinks to the floor and tilts
+    const down = this.downed > 0 || this.state === 'dead' ? 1 : 0;
+    this.downView += (down - this.downView) * Math.min(1, dt * 3);
+    if (this.downView > 0.01) {
+      this.camera.position.y -= this.downView * (this.rig.blend > 0.5 ? 0.4 : 1.15);
+      this.camera.rotateZ(this.downView * 0.35);
+    }
     if (this.shake > 0) {
       this.camera.position.x += (Math.random() - 0.5) * this.shake * 0.12;
       this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.12;
@@ -506,12 +643,16 @@ export class Game {
     const tpp = this.rig.blend > 0.5;
     this.avatar.root.visible = tpp && this.rig.armLength > 0.7;
     this.vm.setWeapon(this.inv.weapon);
+    const fuel = this.inv.torch;
+    this.vmTorch.level = this.tppTorch.level = fuel <= 0 ? 0 : Math.min(1, fuel / 60);
     this.vmTorch.update(this.time);
     this.tppTorch.update(this.time);
     const torchOn = this.inv.torch > 0;
     this.vmTorch.group.visible = this.tppTorch.group.visible = true;
+    this.vm.root.visible = this.downed <= 0;
+    this.vm.charge = this.attackDown && this.attackCooldown <= 0 ? chargeLevel(this.chargeT) : 0;
     this.scene.updateMatrixWorld();
-    this.vm.update(dt, this.camera, p.bob, Math.min(1, p.speed / 3.5), torchOn ? 1 : 0.15);
+    this.vm.update(dt, this.camera, p.bob, Math.min(1, p.speed / 3.5), torchOn || this.inv.weapon === 'firestick' ? 1 : 0.15);
 
     this.updateLights(dt);
     this.view!.update(this.time, this.camera.position, this.preset.viewDistance, dt);
@@ -540,7 +681,7 @@ export class Game {
 
   private monsterWorld() {
     const p = this.player;
-    const lit = this.inv.torch > 0;
+    const lit = this.inv.torch > 0 || this.inv.weapon === 'firestick';
     return {
       maze: this.maze,
       playerDist: this.playerDist,
@@ -703,9 +844,15 @@ export class Game {
       this.exit.dispose();
       this.exit = null;
     }
-    if (!this.onSigil(p.x, p.z) && p.alive) {
-      this.ui.toast('Crushed by the moving walls!');
-      this.hurtPlayer(SHIFT.playerDamage, null, true);
+    if (!this.onSigil(p.x, p.z) && this.state === 'play') {
+      if (this.downed > 0) {
+        // crushed while downed: no getting up from that (§8.3)
+        this.ui.toast('Crushed by the moving walls!');
+        this.die();
+      } else if (p.alive) {
+        this.ui.toast('Crushed by the moving walls!');
+        this.hurtPlayer(crushDamage(p.maxHealth), null, true);
+      }
     }
     const killed = this.monsters.crush(this.floor.maze);
     if (killed) this.ui.toast(killed === 1 ? 'A skeleton was crushed' : `${killed} skeletons were crushed`);
@@ -726,7 +873,10 @@ export class Game {
     this.monsters.mazeChanged(to);
     this.flowDirty = true;
     this.lastPlayerCell = -1;
+    this.sigilFrom = -1;
+    this.tutorial = false;
     this.updateFlow();
+    this.moveItems(to);
 
     // shift-spawn: Bone Knights step out of the walls (§11.4)
     const knights = this.floorNo <= 2 ? 1 : this.floorNo <= 4 ? 2 : 3;
@@ -741,6 +891,24 @@ export class Game {
     }
     if (this.runesPlaced >= 3) this.openExit();
     else this.ui.hud.showBanner('THE LABYRINTH HAS SHIFTED', 'Your map is gone. New paths, new dangers.', 3);
+  }
+
+  /**
+   * "The labyrinth gives and takes" (§9.7): at each Shift, 30% of the items lying around that the
+   * player has not dropped and is not standing near are carried somewhere else. Runes stay put.
+   */
+  private moveItems(to: Maze): void {
+    const p = this.player;
+    const movable = this.items.list.filter((it) => it.kind !== 'rune' && !it.touched && Math.hypot(it.x - p.x, it.z - p.z) > 8);
+    const count = Math.round(movable.length * SHIFT.itemMoveFraction);
+    if (!count) return;
+    const taken = this.items.occupiedCells(to.w);
+    const cells = scatterItems(to, this.rng, count, taken).map((x) => x.cell);
+    for (let i = 0; i < cells.length; i++) {
+      const k = this.rng.int(movable.length);
+      const [it] = movable.splice(k, 1);
+      this.items.moveToCell(it, cells[i], to);
+    }
   }
 
   private openExit(): void {
@@ -774,17 +942,42 @@ export class Game {
 
   // ---------- combat ----------
 
-  attack(): void {
-    if (this.state !== 'play' || !this.player.alive || this.attackCooldown > 0) return;
+  /** Attack button or key pressed: a tap attacks, holding 0.6 s charges a heavy attack (§14.1). */
+  attackPress(): void {
+    if (this.state !== 'play' || this.downed > 0 || this.aiming) return;
+    this.attackDown = true;
+    this.chargeT = 0;
+  }
+
+  attackRelease(): void {
+    if (!this.attackDown) return;
+    this.attackDown = false;
+    // attack now, or as soon as the current swing ends: a tap is a normal attack, and a full
+    // charge that could not come out during the last swing is still a heavy one
+    this.queuedHeavy = this.chargeT >= HEAVY_ATTACK.holdSeconds;
+    this.queued = 0.45;
+  }
+
+  /** Drop any half-done input (pause, app in background, death). */
+  cancelInput(): void {
+    this.attackDown = false;
+    this.chargeT = 0;
+    this.queued = 0;
+    this.aimCancel();
+  }
+
+  private attack(heavy = false): void {
+    if (this.state !== 'play' || !this.player.alive || this.downed > 0 || this.attackCooldown > 0) return;
     const kind = this.inv.weapon;
     const w = WEAPONS[kind];
-    const avail = this.player.spendStamina(w.stamina);
+    const avail = this.player.spendStamina(swingStamina(kind, heavy));
     const weak = avail < 1;
-    const dur = (1 / w.rate) * (weak ? 1.5 : 1);
-    this.swing = { t: 0, hitAt: (kind === 'fists' ? 0.1 : 0.2) * (weak ? 1.4 : 1), dur, done: false, weak, kind };
+    const dur = (1 / w.rate) * (weak ? 1.5 : 1) * (heavy ? HEAVY_ATTACK.slower : 1);
+    const hitAt = (kind === 'fists' ? 0.1 : 0.2) * (weak ? 1.4 : 1) * (heavy ? 1.5 : 1);
+    this.swing = { t: 0, hitAt, dur, done: false, weak, heavy, kind };
     this.attackCooldown = dur;
-    this.audio.swing(kind === 'sword' || kind === 'bat');
-    this.avatar.attack(kind, dur);
+    this.audio.swing(heavy || kind === 'sword' || kind === 'bat');
+    this.avatar.attack(kind, dur, heavy);
     this.vm.attack(dur);
     if (weak) this.ui.toast('Too tired: weak swing');
     // aim assist (§10): turn up to 15° toward the nearest monster in front
@@ -803,23 +996,37 @@ export class Game {
       const a = angleTo(p, best.x, best.z);
       p.yaw += Math.max(-0.26, Math.min(0.26, a));
     }
-    this.makeNoise(PLAYER.noiseMelee);
+    this.makeNoise(heavy ? PLAYER.noiseHeavy : PLAYER.noiseMelee);
   }
 
   private updateCombat(dt: number): void {
     if (this.attackCooldown > 0) this.attackCooldown -= dt;
-    if (this.attackHeld && this.attackCooldown <= 0) this.attack();
+    if (this.attackDown) {
+      this.chargeT += dt;
+      // fully charged: the heavy attack comes out on its own (press again for the next one)
+      if (this.chargeT >= HEAVY_ATTACK.holdSeconds && this.attackCooldown <= 0) {
+        this.attackDown = false;
+        this.attack(true);
+      }
+    }
+    if (this.queued > 0) {
+      this.queued -= dt;
+      if (this.attackCooldown <= 0) {
+        this.queued = 0;
+        this.attack(this.queuedHeavy);
+      }
+    }
     const s = this.swing;
     if (!s) return;
     s.t += dt;
     if (!s.done && s.t >= s.hitAt) {
       s.done = true;
-      this.meleeHit(s.kind, s.weak);
+      this.meleeHit(s.kind, s.weak, s.heavy);
     }
     if (s.t >= s.dur) this.swing = null;
   }
 
-  private meleeHit(kind: WeaponKind, weak: boolean): void {
+  private meleeHit(kind: WeaponKind, weak: boolean, heavy: boolean): void {
     const p = this.player;
     const w = WEAPONS[kind];
     const half = ((w.arc / 2) * Math.PI) / 180;
@@ -832,17 +1039,17 @@ export class Game {
       .slice(0, w.maxTargets);
     if (!targets.length) return;
     let killed = false;
+    const dmg = meleeDamage(kind, { heavy, weak });
     for (const { m } of targets) {
-      const dmg = w.damage * (weak ? 0.5 : 1);
-      killed = this.monsters.damage(m, dmg, w.type, p.x, p.z, w.knockback) || killed;
+      killed = this.monsters.damage(m, dmg, w.type, p.x, p.z, swingKnockback(kind, heavy)) || killed;
       if (w.burn && m.alive) this.monsters.ignite(m, w.burn.dps, w.burn.seconds);
       const color = kind === 'firestick' ? 0xff7a2a : 0xd8d0c0;
-      this.particles.emit(m.x, 1.2 * m.def.scale, m.z, 10, color, { speed: 2.5, life: 0.5 });
-      this.audio.hit(this.pan(m.x, m.z), kind === 'bat' || kind === 'sword');
+      this.particles.emit(m.x, 1.2 * m.def.scale, m.z, heavy ? 18 : 10, color, { speed: heavy ? 3.5 : 2.5, life: 0.5 });
+      this.audio.hit(this.pan(m.x, m.z), heavy || kind === 'bat' || kind === 'sword');
     }
-    this.hitStop = 0.05;
-    this.shake = Math.max(this.shake, 0.25);
-    vibrate(30);
+    this.hitStop = heavy ? 0.09 : 0.05;
+    this.shake = Math.max(this.shake, heavy ? 0.45 : 0.25);
+    vibrate(heavy ? 60 : 30);
     if (this.inv.wear()) {
       this.ui.toast(`Your ${w.name} broke!`);
       this.audio.hit(0, true);
@@ -859,7 +1066,7 @@ export class Game {
     if (!p.alive || this.state !== 'play') return;
     if (p.invulnerable > 0 && !crush) return;
     p.health -= amount;
-    this.ui.hud.damage(amount);
+    this.ui.hud.damage(amount, from ? angleTo(p, from.x, from.z) : null);
     this.audio.hurt();
     this.shake = Math.max(this.shake, 0.5 + amount / 40);
     vibrate(crush ? [120, 60, 220] : 70);
@@ -873,33 +1080,101 @@ export class Game {
       this.avatar.oneShot('hit', 0.35);
       return;
     }
-    if (this.secondWind) {
-      // Second Wind (§8.3): once per floor you get back up
-      this.secondWind = false;
-      p.health = 35;
-      p.invulnerable = 3;
-      p.stamina = Math.max(p.stamina, 50);
-      p.exhausted = false;
-      this.ui.hud.showBanner('SECOND WIND', 'You get back up. Next time there is no mercy.', 3);
-      for (const m of this.monsters.list) {
-        const d = Math.hypot(m.x - p.x, m.z - p.z);
-        if (m.alive && d < 5) this.monsters.damage(m, 0, 'blunt', p.x, p.z, 3);
-      }
-      return;
-    }
     p.health = 0;
+    if (this.secondWind) this.goDown();
+    else this.die();
+  }
+
+  /**
+   * Second Wind (§8.3), once per floor: at 0 HP you are downed for 10 s and can heal yourself with
+   * a Medkit or Herbs. With nothing to heal with, it ends after a short moment.
+   */
+  private goDown(): void {
+    const p = this.player;
+    this.secondWind = false;
+    this.cancelInput();
+    this.swing = null;
+    this.heals = [];
+    const canHeal = this.inv.pack.some((s) => s?.kind === 'medkit' || s?.kind === 'herbs');
+    this.downed = canHeal ? SECOND_WIND.downedSeconds : 2.5;
+    this.downedShown = -1;
+    this.avatar.die();
+    this.audio.setRumble(0);
+    vibrate([200, 80, 200]);
+    // the monsters around you back off and lose interest while you lie still
+    for (const m of this.monsters.list) {
+      const d = Math.hypot(m.x - p.x, m.z - p.z);
+      if (m.alive && d < 5) this.monsters.damage(m, 0, 'blunt', p.x, p.z, 3);
+    }
+    if (!canHeal) this.ui.hud.showBanner('DOWNED', 'Nothing to heal with…', 2.5);
+  }
+
+  private updateDowned(dt: number): void {
+    if (this.downed <= 0) return;
+    this.downed -= dt;
+    const left = Math.max(0, Math.ceil(this.downed));
+    if (left !== this.downedShown && this.inv.pack.some((s) => s?.kind === 'medkit' || s?.kind === 'herbs')) {
+      this.downedShown = left;
+      this.ui.hud.showBanner('DOWNED', `Tap a Medkit or Herbs slot to get up · ${left}`, 1.2);
+    }
+    if (this.downed <= 0) {
+      this.downed = 0;
+      this.die();
+    }
+  }
+
+  /** Get back up from Second Wind with this much health. */
+  private getUp(health: number): void {
+    const p = this.player;
+    this.downed = 0;
+    p.health = health;
+    p.invulnerable = SECOND_WIND.invulnerable;
+    p.stamina = Math.max(p.stamina, 50);
+    p.exhausted = false;
+    this.avatar.revive();
+    this.avatar.setWeapon(this.inv.weapon);
+    this.ui.hud.showBanner('SECOND WIND', 'You get back up. Next time there is no mercy.', 3);
+    vibrate(80);
+  }
+
+  private die(): void {
+    const p = this.player;
+    if (this.state !== 'play') return;
+    p.health = 0;
+    this.downed = 0;
     this.state = 'dead';
+    this.cancelInput();
     this.avatar.die();
     this.audio.setRumble(0);
     window.setTimeout(() => this.ui.onDeath(this.floorNo), 1600);
   }
 
   private monsterDied(m: Monster): void {
-    // sometimes they drop something useful
+    if (m.elite) {
+      // the guard of a Rune Vault always drops something good (§4.3)
+      this.items.add(this.rng.pick(ELITE_LOOT), m.x, m.z);
+      return;
+    }
+    // the rest sometimes drop something useful
     if (this.rng.next() < 0.22) {
       const kinds: ItemKind[] = ['medkit', 'herbs', 'grenade', 'torch'];
       this.items.add(this.rng.pick(kinds), m.x, m.z);
     }
+  }
+
+  /** During the warning, a player waiting on a sigil draws the monsters in (§5.4). */
+  private updateCampers(dt: number): void {
+    if (this.shiftPhase !== 'calm' || this.shiftTimer > SHIFT.bellAt) {
+      this.campTimer = 0;
+      return;
+    }
+    this.campTimer -= dt;
+    if (this.campTimer > 0) return;
+    this.campTimer = SHIFT.campCallEvery;
+    const p = this.player;
+    if (!p.alive || !this.onSigil(p.x, p.z)) return;
+    const m = this.maze;
+    this.monsters.hear(this.playerDist, SHIFT.campCallRadius, p.cellY * m.w + p.cellX, m);
   }
 
   private pan(x: number, z: number): number {
@@ -922,133 +1197,311 @@ export class Game {
     }
   }
 
-  // ---------- grenades ----------
+  // ---------- throwing (§9.3): hold Throw to aim with an arc preview, release to throw ----------
 
-  private throwGrenade(): void {
+  /** What the Throw button throws: a grenade from the backpack, else the fire stick in your hand. */
+  get throwable(): ThrowKind | null {
+    if (this.inv.pack.some((s) => s?.kind === 'grenade')) return 'grenade';
+    if (this.inv.weapon === 'firestick') return 'firestick';
+    return null;
+  }
+
+  get isAiming(): boolean {
+    return this.aiming !== null;
+  }
+
+  aimStart(): void {
+    if (this.state !== 'play' || this.downed > 0 || !this.player.alive) return;
+    const kind = this.throwable;
+    if (!kind) {
+      this.ui.toast('Nothing to throw: find a Grenade or a Fire Stick');
+      return;
+    }
+    this.attackDown = false;
+    this.aiming = kind;
+  }
+
+  aimRelease(): void {
+    const kind = this.aiming;
+    this.aimCancel();
+    if (!kind || this.state !== 'play' || this.downed > 0 || kind !== this.throwable) return;
+    if (kind === 'grenade') {
+      const slot = this.inv.pack.findIndex((s) => s?.kind === 'grenade');
+      if (slot < 0) return;
+      this.inv.takeOne(slot);
+    } else {
+      // the fire stick leaves your hand for good (§9.2: "throw once")
+      this.inv.unequip();
+      this.avatar.setWeapon('fists');
+      this.vm.setWeapon('fists');
+    }
+    this.launch(kind);
+  }
+
+  aimCancel(): void {
+    this.aiming = null;
+    this.arc.visible = this.arcRing.visible = false;
+  }
+
+  /** Start position and velocity of a throw, with a 10° aim assist toward monsters (§10). */
+  private throwStart(): Thrown {
     const p = this.player;
-    const dir = new THREE.Vector3();
+    const dir = this.tmpV;
     this.camera.getWorldDirection(dir);
-    const mesh = this.art.mesh('grenade');
-    const g: Grenade = {
-      x: p.x + dir.x * 0.6,
+    let yaw = Math.atan2(dir.x, dir.z);
+    const flat = Math.hypot(dir.x, dir.z) || 1;
+    let best = ((THROW.aimAssistDeg * Math.PI) / 180) as number;
+    let turn = 0;
+    for (const m of this.monsters.list) {
+      if (!m.alive) continue;
+      const dx = m.x - p.x;
+      const dz = m.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > THROW.aimAssistRange || d < 1) continue;
+      let a = Math.atan2(dx, dz) - yaw;
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      if (Math.abs(a) >= best) continue;
+      if (raycastWalls(this.maze, p.x, p.z, dx / d, dz / d, d) < d - 0.3) continue;
+      best = Math.abs(a);
+      turn = a;
+    }
+    yaw += turn;
+    const sx = Math.sin(yaw) * flat;
+    const sz = Math.cos(yaw) * flat;
+    return {
+      kind: 'grenade',
+      x: p.x + sx * 0.6,
       y: 1.5,
-      z: p.z + dir.z * 0.6,
-      vx: dir.x * GRENADE.throwSpeed + p.vx * 0.5,
+      z: p.z + sz * 0.6,
+      vx: sx * GRENADE.throwSpeed + p.vx * 0.5,
       vy: dir.y * GRENADE.throwSpeed + 3.5,
-      vz: dir.z * GRENADE.throwSpeed + p.vz * 0.5,
+      vz: sz * GRENADE.throwSpeed + p.vz * 0.5,
       fuse: GRENADE.fuse,
-      mesh,
+      acc: 0,
+      landed: false,
+      mesh: null,
     };
-    this.scene.add(mesh);
-    this.grenades.push(g);
+  }
+
+  /** One fixed physics step for something thrown: gravity, wall and floor bounces. */
+  private stepThrown(t: Thrown): void {
+    const h = THROW_STEP;
+    t.vy -= 16 * h;
+    t.x += t.vx * h;
+    t.y += t.vy * h;
+    t.z += t.vz * h;
+    const pos = { x: t.x, z: t.z };
+    if (resolveCircle(this.maze, pos, 0.12)) {
+      // bounce off the wall we were pushed out of
+      const nx = pos.x - t.x;
+      const nz = pos.z - t.z;
+      const nl = Math.hypot(nx, nz) || 1;
+      const vn = (t.vx * nx + t.vz * nz) / nl;
+      if (vn < 0) {
+        t.vx -= (1.6 * vn * nx) / nl;
+        t.vz -= (1.6 * vn * nz) / nl;
+      }
+      t.x = pos.x;
+      t.z = pos.z;
+    }
+    if (t.y < 0.1) {
+      t.y = 0.1;
+      t.landed = true;
+      t.vy = Math.abs(t.vy) * 0.35;
+      t.vx *= 0.7;
+      t.vz *= 0.7;
+    }
+    if (t.y > WALL_H - 0.2) {
+      t.y = WALL_H - 0.2;
+      t.vy = -Math.abs(t.vy) * 0.4;
+    }
+  }
+
+  /** Draw the arc the throw will follow, and a ring as big as its effect where it ends. */
+  private updateAim(): void {
+    if (!this.aiming) return;
+    if (this.aiming !== this.throwable || this.downed > 0) {
+      this.aimCancel();
+      return;
+    }
+    const t = this.throwStart();
+    const grenade = this.aiming === 'grenade';
+    const pos = this.arc.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const steps = Math.round((grenade ? GRENADE.fuse : 2.5) / THROW_STEP);
+    const every = Math.ceil(steps / ARC_POINTS);
+    let n = 0;
+    for (let i = 0; i < steps; i++) {
+      this.stepThrown(t);
+      if (i >= 6 && i % every === 0 && n < ARC_POINTS) pos.setXYZ(n++, t.x, t.y, t.z);
+      if (!grenade && t.landed) break;
+    }
+    if (n < ARC_POINTS) pos.setXYZ(n++, t.x, t.y, t.z);
+    pos.needsUpdate = true;
+    this.arc.geometry.setDrawRange(0, n);
+    this.arc.visible = true;
+    const r = grenade ? GRENADE.radius : FIRE_STICK.pool.radius;
+    this.arcRing.position.set(t.x, 0.06, t.z);
+    this.arcRing.scale.setScalar(r);
+    (this.arcRing.material as THREE.MeshBasicMaterial).color.setHex(grenade ? 0xffa050 : FIRE_POOL_COLOR);
+    this.arcRing.visible = true;
+  }
+
+  private launch(kind: ThrowKind): void {
+    const t = this.throwStart();
+    t.kind = kind;
+    t.fuse = kind === 'grenade' ? GRENADE.fuse : 0;
+    t.mesh = this.art.mesh(kind);
+    t.mesh.position.set(t.x, t.y, t.z);
+    this.scene.add(t.mesh);
+    this.thrown.push(t);
     this.avatar.oneShot('throw', 0.5);
     this.audio.swing(false);
   }
 
-  private updateGrenades(dt: number): void {
-    for (const g of this.grenades) {
-      g.fuse -= dt;
-      g.vy -= 16 * dt;
-      const steps = 3;
-      for (let i = 0; i < steps; i++) {
-        const sdt = dt / steps;
-        g.x += g.vx * sdt;
-        g.y += g.vy * sdt;
-        g.z += g.vz * sdt;
-        const pos = { x: g.x, z: g.z };
-        if (resolveCircle(this.maze, pos, 0.12)) {
-          // bounce off the wall we were pushed out of
-          const nx = pos.x - g.x;
-          const nz = pos.z - g.z;
-          const nl = Math.hypot(nx, nz) || 1;
-          const vn = (g.vx * nx + g.vz * nz) / nl;
-          if (vn < 0) {
-            g.vx -= (1.6 * vn * nx) / nl;
-            g.vz -= (1.6 * vn * nz) / nl;
-          }
-          g.x = pos.x;
-          g.z = pos.z;
-        }
-        if (g.y < 0.1) {
-          g.y = 0.1;
-          g.vy = Math.abs(g.vy) * 0.35;
-          g.vx *= 0.7;
-          g.vz *= 0.7;
-        }
-        if (g.y > WALL_H - 0.2) {
-          g.y = WALL_H - 0.2;
-          g.vy = -Math.abs(g.vy) * 0.4;
+  private updateThrown(dt: number): void {
+    for (const t of this.thrown) {
+      t.acc += dt;
+      while (t.acc >= THROW_STEP && !t.mesh?.userData.gone) {
+        t.acc -= THROW_STEP;
+        this.stepThrown(t);
+        if (t.kind === 'grenade') {
+          t.fuse -= THROW_STEP;
+          if (t.fuse <= 0) this.explode(t);
+        } else {
+          t.fuse += THROW_STEP;
+          if (t.landed || t.fuse > 4) this.ignite(t);
         }
       }
-      g.mesh.position.set(g.x, g.y, g.z);
-      g.mesh.rotation.x += dt * 8;
-      if (g.fuse <= 0) this.explode(g);
+      if (t.mesh && !t.mesh.userData.gone) {
+        t.mesh.position.set(t.x, t.y, t.z);
+        t.mesh.rotation.x += dt * 8;
+      }
     }
-    this.grenades = this.grenades.filter((g) => g.fuse > 0);
+    this.thrown = this.thrown.filter((t) => t.mesh && !t.mesh.userData.gone);
   }
 
-  private explode(g: Grenade): void {
-    g.mesh.removeFromParent();
-    this.art.release(g.mesh);
+  private removeThrown(t: Thrown): void {
+    if (!t.mesh) return;
+    t.mesh.userData.gone = true;
+    t.mesh.removeFromParent();
+    this.art.release(t.mesh);
+  }
+
+  private clearThrown(): void {
+    this.thrown.forEach((t) => this.removeThrown(t));
+    this.thrown = [];
+    this.pools.forEach((f) => {
+      f.glow.removeFromParent();
+      f.glow.material.dispose();
+    });
+    this.pools = [];
+    this.poolSlot = -1;
+  }
+
+  /** A thrown fire stick lands and burns for 5 s (§9.2). */
+  private ignite(t: Thrown): void {
+    this.removeThrown(t);
+    const glow = this.art.glow(FIRE_POOL_COLOR, 2.6);
+    glow.position.set(t.x, 0.5, t.z);
+    this.scene.add(glow);
+    this.pools.push({ x: t.x, z: t.z, t: FIRE_STICK.pool.seconds, emit: 0, glow });
+    this.audio.hit(this.pan(t.x, t.z), false);
+    this.lastPlayerCell = -1; // re-pick light slots: the fire takes one
+  }
+
+  private updatePools(dt: number): void {
+    if (!this.pools.length) return;
+    const burn = WEAPONS.firestick.burn!;
+    for (const f of this.pools) {
+      f.t -= dt;
+      f.emit -= dt;
+      if (f.emit <= 0) {
+        f.emit = 0.07;
+        const r = FIRE_STICK.pool.radius * 0.6;
+        this.particles.emit(f.x + (Math.random() - 0.5) * r, 0.15, f.z + (Math.random() - 0.5) * r, 2, 0xff8a2a, { speed: 0.6, up: 2.2, life: 0.6, gravity: -1.5 });
+      }
+      const fade = Math.min(1, f.t / 0.8);
+      f.glow.scale.setScalar((2.2 + Math.sin(this.time * 13 + f.x) * 0.25) * fade);
+      for (const m of this.monsters.list) {
+        if (m.alive && Math.hypot(m.x - f.x, m.z - f.z) < FIRE_STICK.pool.radius + m.def.radius) this.monsters.ignite(m, burn.dps, burn.seconds);
+      }
+      if (f.t <= 0) {
+        f.glow.removeFromParent();
+        f.glow.material.dispose();
+      }
+    }
+    const before = this.pools.length;
+    this.pools = this.pools.filter((f) => f.t > 0);
+    if (this.pools.length !== before) this.lastPlayerCell = -1;
+  }
+
+  private explode(t: Thrown): void {
+    this.removeThrown(t);
     this.audio.boom();
     this.flash = 1;
     const p = this.player;
-    const dp = Math.hypot(p.x - g.x, p.z - g.z);
+    const dp = Math.hypot(p.x - t.x, p.z - t.z);
     this.shake = Math.max(this.shake, Math.max(0.4, 1.6 - dp / 10));
     vibrate(200);
-    this.particles.emit(g.x, g.y + 0.3, g.z, 40, 0xff8a2a, { speed: 6, life: 0.8, gravity: 4 });
-    this.particles.emit(g.x, g.y + 0.3, g.z, 20, 0x7a6a5a, { speed: 3, life: 1.4, gravity: 1 });
+    this.particles.emit(t.x, t.y + 0.3, t.z, 40, 0xff8a2a, { speed: 6, life: 0.8, gravity: 4 });
+    this.particles.emit(t.x, t.y + 0.3, t.z, 20, 0x7a6a5a, { speed: 3, life: 1.4, gravity: 1 });
+    // damage falls off with distance, and walls block it (§9.3)
     const hits = (x: number, z: number) => {
-      const d = Math.hypot(x - g.x, z - g.z);
-      if (d > GRENADE.radius) return 0;
-      if (d > 0.2 && raycastWalls(this.maze, g.x, g.z, (x - g.x) / d, (z - g.z) / d, d) < d - 0.3) return 0;
-      return GRENADE.damage + (GRENADE.minDamage - GRENADE.damage) * (d / GRENADE.radius);
+      const d = Math.hypot(x - t.x, z - t.z);
+      if (d > 0.2 && raycastWalls(this.maze, t.x, t.z, (x - t.x) / d, (z - t.z) / d, d) < d - 0.3) return 0;
+      return grenadeDamage(d);
     };
     for (const m of this.monsters.list) {
       const dmg = hits(m.x, m.z);
-      if (dmg > 0 && m.alive) this.monsters.damage(m, dmg, 'explosive', g.x, g.z, 2.5);
+      if (dmg > 0 && m.alive) this.monsters.damage(m, dmg, 'explosive', t.x, t.z, 2.5);
     }
     const self = hits(p.x, p.z);
-    if (self > 0) this.hurtPlayer(self * 0.5, { x: g.x, z: g.z });
-    // blow a hole in nearby walls until the next Shift (§9.3), not while walls are moving
-    if (this.shiftPhase === 'calm') this.breachWalls(g.x, g.z);
+    if (self > 0) this.hurtPlayer(self * 0.5, { x: t.x, z: t.z });
+    // blow a hole in the nearest wall until the next Shift (§9.3), not while walls are moving
+    if (this.shiftPhase === 'calm') this.breachWall(t.x, t.z);
     // everyone hears it
     const m = this.floor.maze;
-    const cell = Math.floor(g.z / CELL) * m.w + Math.floor(g.x / CELL);
+    const cell = Math.floor(t.z / CELL) * m.w + Math.floor(t.x / CELL);
     const field = bfs(this.maze, [cell]);
     this.monsters.hear(field, PLAYER.noiseGrenade, cell, this.maze);
   }
 
-  private breachWalls(x: number, z: number): void {
+  /** Break the interior wall nearest the blast if its surface is within 1 m (§9.3). */
+  private breachWall(x: number, z: number): void {
     const m = this.floor.maze;
     const cx = Math.floor(x / CELL);
     const cy = Math.floor(z / CELL);
-    let any = false;
+    let best: { xx: number; yy: number; d: Dir; dist: number } | null = null;
     for (let yy = cy - 1; yy <= cy + 1; yy++) {
       for (let xx = cx - 1; xx <= cx + 1; xx++) {
         if (!inBounds(m, xx, yy)) continue;
         for (const d of [1, 2] as Dir[]) {
           if (!hasWall(m, xx, yy, d) || isLocked(m, this.floor.locks, xx, yy, d)) continue;
           if (!inBounds(m, xx + DX[d], yy + DY[d])) continue;
-          // distance from the blast to the wall's middle
-          const wx = d === 1 ? (xx + 1) * CELL : (xx + 0.5) * CELL;
-          const wz = d === 1 ? (yy + 0.5) * CELL : (yy + 1) * CELL;
-          if (Math.hypot(wx - x, wz - z) > GRENADE.breachRadius + 0.6) continue;
-          setWall(m, xx, yy, d, false);
-          this.view!.breach(m, xx, yy, d);
-          this.particles.emit(wx, 1.5, wz, 24, 0x8a7a68, { speed: 3, life: 1.2, gravity: 8, spread: 1.5 });
-          any = true;
+          // distance from the blast to the wall's surface (the wall is a WALL_T thick slab along one cell edge)
+          const east = d === 1;
+          const across = east ? Math.abs(x - (xx + 1) * CELL) : Math.abs(z - (yy + 1) * CELL);
+          const along = east ? Math.abs(z - (yy + 0.5) * CELL) : Math.abs(x - (xx + 0.5) * CELL);
+          const dist = Math.hypot(Math.max(0, across - WALL_T / 2), Math.max(0, along - CELL / 2));
+          if (dist <= GRENADE.breachRadius && (!best || dist < best.dist)) best = { xx, yy, d, dist };
         }
       }
     }
-    if (any) {
-      this.mask.setMaze(m);
-      this.monsters.mazeChanged(m);
-      this.flowDirty = true;
-      this.lastPlayerCell = -1;
-      this.minimap!.refresh();
-      this.ui.toast('The blast broke through a wall!');
-    }
+    if (!best) return;
+    const { xx, yy, d } = best;
+    setWall(m, xx, yy, d, false);
+    this.view!.breach(m, xx, yy, d);
+    const wx = d === 1 ? (xx + 1) * CELL : (xx + 0.5) * CELL;
+    const wz = d === 1 ? (yy + 0.5) * CELL : (yy + 1) * CELL;
+    this.particles.emit(wx, 1.5, wz, 24, 0x8a7a68, { speed: 3, life: 1.2, gravity: 8, spread: 1.5 });
+    this.mask.setMaze(m);
+    this.monsters.mazeChanged(m);
+    this.flowDirty = true;
+    this.lastPlayerCell = -1;
+    this.sigilFrom = -1;
+    this.minimap!.refresh();
+    this.ui.toast('The blast broke through a wall!');
   }
 
   // ---------- items, altar, exit ----------
@@ -1057,6 +1510,10 @@ export class Game {
     const p = this.player;
     this.interaction = null;
     let label: string | null = null;
+    if (this.downed > 0 || !p.alive) {
+      this.ui.hud.action(null);
+      return;
+    }
 
     if (this.exit && Math.hypot(p.x - this.exit.x, p.z - this.exit.z) < 1.8) {
       label = 'Descend ▼';
@@ -1100,7 +1557,7 @@ export class Game {
       this.ui.toast('Torch relit');
     } else if (def.slot === 'weapon') {
       const old = this.inv.equip(it.kind as WeaponKind, it.durability ?? WEAPONS[it.kind as WeaponKind].durability);
-      if (old) this.items.add(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability });
+      if (old) this.items.add(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability, touched: true });
       this.ui.toast(`${def.name} equipped`);
       this.ui.hud.flashSlot(-1);
     } else {
@@ -1144,22 +1601,36 @@ export class Game {
     const s = this.inv.pack[index];
     if (!s) return;
     const p = this.player;
+    if (this.downed > 0 && s.kind !== 'medkit' && s.kind !== 'herbs') {
+      this.ui.toast('You are down: only a Medkit or Herbs can help now');
+      return;
+    }
     switch (s.kind) {
       case 'medkit':
       case 'herbs': {
+        const heal = HEALS[s.kind];
+        if (this.downed > 0) {
+          // Second Wind: get up with what the item gives (§8.3)
+          this.inv.takeOne(index);
+          this.getUp(heal.amount);
+          this.audio.pickup();
+          break;
+        }
         if (p.health >= p.maxHealth) {
           this.ui.toast('Already at full health');
           return;
         }
         this.inv.takeOne(index);
-        this.healPool += s.kind === 'medkit' ? MEDKIT_HEAL : HERBS_HEAL;
+        // healing works over time (§9.6): Medkit 60 over 2 s, Herbs 20 over 5 s
+        this.heals.push({ left: heal.amount, rate: heal.amount / heal.seconds });
         this.avatar.oneShot('use', 0.6);
         this.audio.pickup();
         break;
       }
       case 'grenade':
+        // a quick throw straight ahead (hold the Throw button to aim)
         this.inv.takeOne(index);
-        this.throwGrenade();
+        this.launch('grenade');
         break;
       case 'rune':
         this.ui.toast('Bring Rune Stones to the altar in the middle of the floor');
@@ -1171,12 +1642,12 @@ export class Game {
 
   /** Hold a backpack slot: drop it. */
   dropSlot(index: number): void {
-    if (this.state !== 'play') return;
+    if (this.state !== 'play' || this.downed > 0) return;
     const s = this.inv.pack[index];
     if (!s) return;
     const p = this.player;
     this.inv.pack[index] = null;
-    this.items.add(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count });
+    this.items.add(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count, touched: true });
     this.ui.toast(`Dropped ${ITEMS[s.kind].name}`);
   }
 
@@ -1189,7 +1660,8 @@ export class Game {
     this.ui.hud.action(null);
     window.setTimeout(() => {
       const next = this.floorNo + 1;
-      this.player.heal(30);
+      // a full heal between floors on Normal (§2)
+      this.player.health = this.player.maxHealth;
       this.startFloor(next);
       this.state = 'play';
       this.ui.setFade(false);
@@ -1208,14 +1680,16 @@ export class Game {
 
   private updateSurvival(dt: number): void {
     const p = this.player;
-    // healing items work over a couple of seconds
-    if (this.healPool > 0) {
-      const h = Math.min(this.healPool, dt * 30);
-      this.healPool -= h;
-      p.heal(h);
+    if (this.downed > 0) return;
+    // healing items work over time (§9.6)
+    for (const h of this.heals) {
+      const n = Math.min(h.left, h.rate * dt);
+      h.left -= n;
+      p.heal(n);
     }
+    if (this.heals.length) this.heals = this.heals.filter((h) => h.left > 0.01);
     // sigils heal slowly, up to half health (§5.2)
-    if (this.onSigil(p.x, p.z)) p.heal(SHIFT.sigilHealPerSecond * dt, p.maxHealth * SHIFT.sigilHealCap);
+    if (p.alive && this.onSigil(p.x, p.z)) p.heal(SHIFT.sigilHealPerSecond * dt, p.maxHealth * SHIFT.sigilHealCap);
     // the torch burns down (§9.4)
     if (this.inv.torch > 0) {
       const before = this.inv.torch;
@@ -1235,12 +1709,18 @@ export class Game {
 
   private makeNoise(radius: number): void {
     const m = this.maze;
-    const r = radius + (this.inv.runes > 0 ? 2 : 0);
+    const r = radius + (this.inv.runes > 0 ? PLAYER.noiseRunes : 0);
     this.monsters.hear(this.playerDist, r, this.player.cellY * m.w + this.player.cellX, m);
   }
 
-  private onKey(code: string): void {
-    if (code === 'Space' || code === 'KeyF') this.attack();
+  private onKey(code: string, down: boolean): void {
+    if (code === 'Space' || code === 'KeyF') {
+      if (down) this.attackPress();
+      else this.attackRelease();
+    } else if (code === 'KeyG') {
+      if (down) this.aimStart();
+      else this.aimRelease();
+    } else if (!down) return;
     else if (code === 'KeyE') this.interact();
     else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') this.useSlot(Number(code.slice(-1)) - 1);
   }
@@ -1263,7 +1743,45 @@ export class Game {
     hud.shiftTimer(this.shiftTimer, phase, this.shiftTimer <= SHIFT.fastAt);
     hud.inventory(this.inv);
     hud.attackReady(this.attackCooldown <= 0);
+    hud.attackCharge(this.attackDown ? chargeLevel(this.chargeT) : 0);
+    hud.throwable(this.downed > 0 ? null : this.throwable, !!this.aiming);
+    hud.guide(this.guideAngle());
     hud.update(dt);
+  }
+
+  /**
+   * First game only (§14.4 tutorial): during the first warning, an arrow points along the path to
+   * the nearest sigil. Returns the arrow's angle (radians, left positive) or null.
+   */
+  private guideAngle(): number | null {
+    const p = this.player;
+    if (!this.tutorial || this.shiftPhase !== 'calm' || this.shiftTimer > SHIFT.bellAt || !p.alive) return null;
+    if (this.onSigil(p.x, p.z)) return null;
+    const m = this.floor.maze;
+    const here = p.cellY * m.w + p.cellX;
+    if (here !== this.sigilFrom) {
+      this.sigilFrom = here;
+      bfs(m, this.floor.sigils, Infinity, this.sigilDist);
+    }
+    // walk a few steps down the distance field and point at that cell
+    let c = here;
+    for (let k = 0; k < 2; k++) {
+      const x = c % m.w;
+      const y = Math.floor(c / m.w);
+      let next = -1;
+      for (const d of DIRS) {
+        if (hasWall(m, x, y, d)) continue;
+        const nx = x + DX[d];
+        const ny = y + DY[d];
+        if (!inBounds(m, nx, ny)) continue;
+        const nc = ny * m.w + nx;
+        if (this.sigilDist[nc] >= 0 && this.sigilDist[nc] < this.sigilDist[c]) next = nc;
+      }
+      if (next < 0) break;
+      c = next;
+    }
+    if (c === here) return null;
+    return angleTo(p, ((c % m.w) + 0.5) * CELL, (Math.floor(c / m.w) + 0.5) * CELL);
   }
 
   // ---------- lights ----------
@@ -1291,25 +1809,51 @@ export class Game {
     const flicker = 0.88 + Math.sin(this.time * 9.3) * 0.06 + Math.sin(this.time * 23.1) * 0.04 + (Math.random() - 0.5) * 0.04;
     torch.intensity = 6.5 * flicker * strength;
     torch.distance = TORCH_RADIUS * (0.5 + 0.5 * strength);
+    if (this.inv.weapon === 'firestick') {
+      // a burning stick lights 5 m around you even when the torch is out (§9.2)
+      torch.intensity = Math.max(torch.intensity, 4.2 * flicker);
+      torch.distance = Math.max(torch.distance, FIRE_STICK.light);
+    }
     mask.setLight(0, torch.position.x, torch.position.z, TORCH_RADIUS, true);
+
+    // a burning fire pool borrows the last light slot from the sconces while it burns
+    const pool = this.pools.length ? this.pools[this.pools.length - 1] : null;
+    const poolSlot = pool && this.lights.length > 1 ? this.lights.length - 1 : -1;
+    if (poolSlot !== this.poolSlot) {
+      if (this.poolSlot > 0) {
+        this.lights[this.poolSlot].intensity = 0;
+        this.lightTarget[this.poolSlot] = 0;
+      }
+      this.poolSlot = poolSlot;
+      this.lastPlayerCell = -1;
+    }
+    if (pool && poolSlot > 0) {
+      const l = this.lights[poolSlot];
+      this.slotSconce[poolSlot] = -1;
+      l.position.set(pool.x, 0.7, pool.z);
+      l.distance = FIRE_STICK.pool.light;
+      l.intensity = 5 * flicker * Math.min(1, pool.t / 0.8);
+      mask.setLight(poolSlot, pool.x, pool.z, FIRE_STICK.pool.light, true);
+    }
 
     // other slots: nearest wall sconces by path distance, re-picked when the player changes cell
     const cell = p.cellY * maze.w + p.cellX;
     if (cell !== this.lastPlayerCell && this.lights.length > 1) {
       this.lastPlayerCell = cell;
       bfs(maze, [cell], 7, this.sconceDist);
+      const sconceSlots = this.lights.length - 1 - (this.poolSlot > 0 ? 1 : 0);
       const wanted = view.sconces
         .map((s, i) => ({ i, d: this.sconceDist[s.cell] }))
         .filter((s) => s.d >= 0)
         .sort((a, b) => a.d - b.d)
-        .slice(0, this.lights.length - 1)
+        .slice(0, sconceSlots)
         .map((s) => s.i);
       for (let slot = 1; slot < this.lights.length; slot++) {
         if (this.slotSconce[slot] !== -1 && !wanted.includes(this.slotSconce[slot])) this.slotSconce[slot] = -1;
       }
       for (const sc of wanted) {
         if (this.slotSconce.includes(sc)) continue;
-        const free = this.slotSconce.findIndex((v, slot) => slot > 0 && v === -1);
+        const free = this.slotSconce.findIndex((v, slot) => slot > 0 && slot !== this.poolSlot && v === -1);
         if (free > 0) {
           this.slotSconce[free] = sc;
           const f = view.sconces[sc].flame;
@@ -1318,6 +1862,7 @@ export class Game {
         }
       }
       for (let slot = 1; slot < this.lights.length; slot++) {
+        if (slot === this.poolSlot) continue;
         this.lightTarget[slot] = this.slotSconce[slot] === -1 ? 0 : 5;
         const sc = this.slotSconce[slot];
         if (sc === -1) mask.setLight(slot, 0, 0, 0, false);
@@ -1325,6 +1870,7 @@ export class Game {
       }
     }
     for (let slot = 1; slot < this.lights.length; slot++) {
+      if (slot === this.poolSlot) continue;
       const l = this.lights[slot];
       const target = this.lightTarget[slot] * (0.9 + Math.sin(this.time * 11 + slot * 2.3) * 0.07);
       l.intensity += (target - l.intensity) * Math.min(1, dt * 4);
@@ -1377,6 +1923,12 @@ export class Game {
       runesPlaced: this.runesPlaced,
       exit: !!this.exit,
       openings: this.floor ? openings(this.floor.maze, this.player.cellX, this.player.cellY) : 0,
+      downed: this.downed,
+      secondWind: this.secondWind,
+      thrown: this.thrown.length,
+      pools: this.pools.length,
+      aiming: this.aiming,
+      health: this.player.health,
     };
   }
 
@@ -1385,6 +1937,11 @@ export class Game {
     this.shiftTimer = s;
     if (s > SHIFT.rumbleAt) this.resetShiftFlags();
   }
+}
+
+/** How charged a held attack looks (0..1): nothing for a quick tap, full at the heavy-attack threshold. */
+function chargeLevel(t: number): number {
+  return Math.max(0, Math.min(1, (t - 0.12) / (HEAVY_ATTACK.holdSeconds - 0.12)));
 }
 
 /** Signed angle from the player's facing to a point (radians, left positive). */

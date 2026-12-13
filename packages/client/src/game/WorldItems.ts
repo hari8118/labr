@@ -9,6 +9,8 @@ export interface WorldItem {
   z: number;
   count: number;
   durability?: number;
+  /** Dropped by the player: stays where it was put, even at a Shift. */
+  touched: boolean;
   obj: THREE.Group;
   glint: THREE.Sprite;
   phase: number;
@@ -24,7 +26,7 @@ export class WorldItems {
 
   constructor(private art: ItemArt) {}
 
-  add(kind: ItemKind, x: number, z: number, opts: { count?: number; durability?: number } = {}): WorldItem {
+  add(kind: ItemKind, x: number, z: number, opts: { count?: number; durability?: number; touched?: boolean } = {}): WorldItem {
     const obj = new THREE.Group();
     const mesh = this.art.mesh(kind);
     if (LYING.includes(kind)) {
@@ -42,7 +44,18 @@ export class WorldItems {
     obj.position.set(x, 0, z);
     obj.rotation.y = Math.random() * Math.PI * 2;
     this.group.add(obj);
-    const it: WorldItem = { id: this.nextId++, kind, x, z, count: opts.count ?? 1, durability: opts.durability, obj, glint, phase: Math.random() * 6 };
+    const it: WorldItem = {
+      id: this.nextId++,
+      kind,
+      x,
+      z,
+      count: opts.count ?? 1,
+      durability: opts.durability,
+      touched: opts.touched ?? false,
+      obj,
+      glint,
+      phase: Math.random() * 6,
+    };
     this.list.push(it);
     return it;
   }
@@ -53,6 +66,13 @@ export class WorldItems {
     const x = ((cell % maze.w) + 0.5) * CELL + (Math.random() - 0.5) * 2 * jitter;
     const z = (Math.floor(cell / maze.w) + 0.5) * CELL + (Math.random() - 0.5) * 2 * jitter;
     return this.add(kind, x, z);
+  }
+
+  /** Move an item to another cell (the labyrinth "takes" it at a Shift, §9.7). */
+  moveToCell(it: WorldItem, cell: number, maze: Maze): void {
+    it.x = ((cell % maze.w) + 0.5) * CELL + (Math.random() - 0.5) * 2.2;
+    it.z = (Math.floor(cell / maze.w) + 0.5) * CELL + (Math.random() - 0.5) * 2.2;
+    it.obj.position.set(it.x, 0, it.z);
   }
 
   remove(it: WorldItem): void {

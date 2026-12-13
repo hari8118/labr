@@ -6,3 +6,4 @@ export * from './maze/shift';
 export * from './collision';
 export * from './content';
 export * from './spawn';
+export * from './combat';

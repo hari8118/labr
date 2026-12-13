@@ -199,6 +199,18 @@ body {
   height: 120px;
   border: 1px solid rgba(217, 199, 168, 0.35);
   border-radius: 6px;
+  pointer-events: auto;
+  touch-action: none;
+}
+/* tap the minimap for the full map (§14.1); the game keeps running */
+#minimap.big {
+  right: 50%;
+  top: 50%;
+  width: min(80vh, 62vw);
+  height: min(80vh, 62vw);
+  transform: translate(50%, -50%);
+  background: rgba(8, 6, 5, 0.85);
+  z-index: 2;
 }
 .hud-btn {
   position: absolute;
@@ -235,6 +247,82 @@ body {
 }
 #btn-attack.cool {
   opacity: 0.55;
+}
+#btn-attack.charging {
+  background: conic-gradient(rgba(255, 154, 70, 0.6) var(--charge, 0deg), rgba(18, 13, 10, 0.55) 0);
+}
+#btn-attack.charged {
+  border-color: #ffd28a;
+  box-shadow: 0 0 18px rgba(255, 170, 80, 0.9);
+}
+#btn-throw {
+  right: calc(184px + var(--safe-r));
+  bottom: 36px;
+  font-size: 22px;
+}
+#btn-throw.on {
+  border-color: #ffd28a;
+}
+#throw-cancel {
+  position: absolute;
+  right: calc(176px + var(--safe-r));
+  bottom: 132px;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 2px dashed rgba(217, 199, 168, 0.5);
+  background: rgba(18, 13, 10, 0.55);
+  color: var(--stone);
+  font-size: 22px;
+  text-align: center;
+  line-height: 52px;
+  pointer-events: none;
+}
+#throw-cancel span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 6px;
+  font-size: 10px;
+  line-height: 1;
+}
+#throw-cancel.hot {
+  border-color: #ff6a4a;
+  background: rgba(150, 30, 20, 0.6);
+}
+#dmg-dir {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 50vh;
+  height: 50vh;
+  margin: -25vh 0 0 -25vh;
+  border-radius: 50%;
+  border-top: 7px solid rgba(230, 40, 20, 0.85);
+  filter: drop-shadow(0 0 6px rgba(255, 30, 0, 0.8));
+  pointer-events: none;
+  opacity: 0;
+}
+#guide {
+  position: absolute;
+  left: 50%;
+  bottom: 74px;
+  transform: translateX(-50%);
+  text-align: center;
+  color: #9fb8ff;
+  text-shadow: 0 0 10px rgba(80, 120, 255, 0.9), 0 2px 3px #000;
+  pointer-events: none;
+}
+#guide i {
+  display: block;
+  font-style: normal;
+  font-size: 34px;
+  line-height: 40px;
+  transition: transform 0.15s;
+}
+#guide span {
+  font-size: 12px;
+  letter-spacing: 0.08em;
 }
 #btn-use {
   right: calc(112px + var(--safe-r));
@@ -295,6 +383,26 @@ body {
 .slot .icon {
   font-size: 24px;
   line-height: 50px;
+}
+.slot .pips {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 4px;
+  display: flex;
+  gap: 2px;
+}
+.slot .pips i {
+  flex: 1;
+  height: 4px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.15);
+}
+.slot .pips i.on {
+  background: #e9c27a;
+}
+.slot.worn .pips i.on {
+  background: #e05a3a;
 }
 .slot .sub {
   position: absolute;
@@ -553,4 +661,9 @@ button.primary {
   background: #000;
   z-index: 60;
   padding: 24px;
+}
+button.danger {
+  border-color: #e05a3a;
+  color: #ffb4a0;
+  background: rgba(120, 30, 20, 0.5);
 }

@@ -60,8 +60,8 @@ export class PlayerAvatar {
     this.handR.add(mesh);
   }
 
-  attack(kind: WeaponKind, duration: number): void {
-    const clip = kind === 'fists' ? 'punch' : 'chop';
+  attack(kind: WeaponKind, duration: number, heavy = false): void {
+    const clip = kind === 'fists' ? 'punch' : heavy ? 'heavyChop' : 'chop';
     const len = this.avatar.duration(clip);
     this.avatar.play(clip, { once: true, fade: 0.06, restart: true, timeScale: Math.max(1, (len * 0.8) / duration) });
     this.lock = duration;

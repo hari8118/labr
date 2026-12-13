@@ -53,10 +53,16 @@ export const SHIFT = {
   damageAt: 1.2,
   /** New walls rise during [sinkEnd, riseEnd]. */
   riseEnd: 3.0,
-  playerDamage: 65,
+  /** Off a sigil when the walls move: this fraction of max health (§2, Normal: 60%). */
+  crushFraction: 0.6,
   /** Sigils heal up to this fraction of max health, at healPerSecond. */
   sigilHealCap: 0.5,
   sigilHealPerSecond: 1,
+  /** At each Shift this share of the items lying around moves somewhere else (§9.7). */
+  itemMoveFraction: 0.3,
+  /** During the warning, monsters converge on a player standing on a sigil (§5.4): every N s, from this far. */
+  campCallEvery: 2,
+  campCallRadius: 48,
 } as const;
 
 // ---------- items (§9) ----------
@@ -81,13 +87,21 @@ export const ITEMS: Record<ItemKind, ItemDef> = {
   grenade: { name: 'Grenade', slot: 'pack', stack: 3, weight: 2.5, icon: '💣' },
   medkit: { name: 'Medkit', slot: 'pack', stack: 2, weight: 3, icon: '✚' },
   herbs: { name: 'Herbs', slot: 'pack', stack: 3, weight: 2.5, icon: '🌿' },
-  torch: { name: 'Torch', slot: 'fuel', stack: 1, weight: 3, icon: '🕯' },
+  torch: { name: 'Torch', slot: 'fuel', stack: 1, weight: 4.5, icon: '🕯' },
 };
+
+/** Elites always drop one of these (Uncommon or better, §11.2). */
+export const ELITE_LOOT: readonly ItemKind[] = ['sword', 'grenade', 'medkit'];
 
 export type DamageType = 'blunt' | 'slash' | 'fire' | 'explosive';
 
+/** How heavy a carried item is: medium −10%, heavy −20% stamina regeneration (§8.1). */
+export type Heft = 'none' | 'light' | 'medium' | 'heavy';
+export const HEFT_REGEN: Record<Heft, number> = { none: 1, light: 1, medium: 0.9, heavy: 0.8 };
+
 export interface WeaponDef {
   name: string;
+  heft: Heft;
   damage: number;
   /** Swings per second. */
   rate: number;
@@ -104,14 +118,15 @@ export interface WeaponDef {
 
 /** §9.2 Melee weapons. */
 export const WEAPONS: Record<WeaponKind, WeaponDef> = {
-  fists: { name: 'Fists', damage: 5, rate: 2.0, reach: 1.5, arc: 70, stamina: 4, maxTargets: 1, knockback: 0.3, type: 'blunt', durability: Infinity },
-  bat: { name: 'Baseball Bat', damage: 15, rate: 1.6, reach: 2.1, arc: 90, stamina: 8, maxTargets: 2, knockback: 1.5, type: 'blunt', durability: 40 },
-  sword: { name: 'Sword', damage: 28, rate: 1.0, reach: 2.4, arc: 100, stamina: 12, maxTargets: 3, knockback: 0.6, type: 'slash', durability: 60 },
+  fists: { name: 'Fists', heft: 'none', damage: 5, rate: 2.0, reach: 1.4, arc: 70, stamina: 4, maxTargets: 1, knockback: 0.3, type: 'blunt', durability: Infinity },
+  bat: { name: 'Baseball Bat', heft: 'medium', damage: 15, rate: 1.6, reach: 2.0, arc: 90, stamina: 8, maxTargets: 2, knockback: 1.5, type: 'blunt', durability: 40 },
+  sword: { name: 'Sword', heft: 'heavy', damage: 28, rate: 1.0, reach: 2.4, arc: 100, stamina: 12, maxTargets: 3, knockback: 0.6, type: 'slash', durability: 60 },
   firestick: {
     name: 'Fire Stick',
+    heft: 'light',
     damage: 10,
     rate: 1.4,
-    reach: 1.9,
+    reach: 1.8,
     arc: 80,
     stamina: 6,
     maxTargets: 1,
@@ -122,11 +137,25 @@ export const WEAPONS: Record<WeaponKind, WeaponDef> = {
   },
 };
 
-export const GRENADE = { fuse: 2.5, damage: 80, minDamage: 20, radius: 3.5, throwSpeed: 11, breachRadius: 1.6 } as const;
-export const MEDKIT_HEAL = 60;
-export const HERBS_HEAL = 20;
+/** Hold Attack this long for a heavy attack (§9.2): ×1.8 damage, ×2 stamina, extra knockback. */
+export const HEAVY_ATTACK = { holdSeconds: 0.6, damage: 1.8, stamina: 2, knockback: 1.6, slower: 1.3 } as const;
+
+/**
+ * §9.3. breachRadius: a blast this close to an interior wall's surface breaks it until the next Shift.
+ */
+export const GRENADE = { fuse: 2.5, damage: 80, minDamage: 20, radius: 3.5, throwSpeed: 11, breachRadius: 1.0 } as const;
+/** Throws (§10): a 10° aim-assist cone toward monsters within range. */
+export const THROW = { aimAssistDeg: 10, aimAssistRange: 16 } as const;
+/** Fire Stick (§9.2): a 5 m light in the hand; thrown once it leaves a burning pool for 5 s. */
+export const FIRE_STICK = { light: 5, pool: { radius: 1.7, seconds: 5, light: 6 } } as const;
+/** Healing over time (§9.6): Medkit +60 over 2 s, Herbs +20 over 5 s. */
+export const HEALS = { medkit: { amount: 60, seconds: 2 }, herbs: { amount: 20, seconds: 5 } } as const;
+export const MEDKIT_HEAL = HEALS.medkit.amount;
+export const HERBS_HEAL = HEALS.herbs.amount;
 /** Seconds of light in a full torch (§9.4). */
-export const TORCH_BURN = 300;
+export const TORCH_BURN = 180;
+/** Solo Second Wind (§8.3): once per floor, at 0 HP you are downed this long and can heal yourself back up. */
+export const SECOND_WIND = { downedSeconds: 10, invulnerable: 2 } as const;
 
 // ---------- player (§8) ----------
 export const PLAYER = {
@@ -144,8 +173,14 @@ export const PLAYER = {
   noiseWalk: 6,
   noiseSprint: 16,
   noiseMelee: 10,
+  noiseHeavy: 12,
   noiseGrenade: 40,
+  /** Carrying Rune Stones makes every noise this much louder (§8.2). */
+  noiseRunes: 2,
 } as const;
+
+/** §11.4 and §19.6: far, unseen monsters are recycled; distant ones think less often. */
+export const MONSTER_RULES = { recycleSteps: 20, recycleAfter: 30, farRange: 30, farThink: 1.0, think: 0.2 } as const;
 
 // ---------- monsters (§11) ----------
 export type MonsterKind = 'crawler' | 'stalker' | 'knight';

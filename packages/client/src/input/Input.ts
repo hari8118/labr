@@ -12,6 +12,8 @@ export class Input {
   onCameraKey?: () => void;
   /** Any other key press while enabled (attack, interact, slots). */
   onKey?: (code: string) => void;
+  /** Key released (hold-to-charge attack, hold-to-aim throw). */
+  onKeyUp?: (code: string) => void;
   private lookDX = 0;
   private lookDY = 0;
   private joyId: number | null = null;
@@ -40,7 +42,10 @@ export class Input {
       if (e.code === 'KeyC') this.onCameraKey?.();
       else if (this.enabled) this.onKey?.(e.code);
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      this.onKeyUp?.(e.code);
+    });
     window.addEventListener('blur', () => this.keys.clear());
   }
 
@@ -108,6 +113,13 @@ export class Input {
     if (k.has('KeyA') || k.has('ArrowLeft')) x -= 1;
     const sprint = this.joySprint || this.sprintToggle || k.has('ShiftLeft') || k.has('ShiftRight');
     return { x: Math.max(-1, Math.min(1, x)), y: Math.max(-1, Math.min(1, y)), sprint };
+  }
+
+  /** Extra look movement from another control (dragging while aiming a throw). */
+  addLook(dx: number, dy: number): void {
+    if (!this.enabled) return;
+    this.lookDX += dx;
+    this.lookDY += dy;
   }
 
   /** Accumulated look delta in pixels since last call. */

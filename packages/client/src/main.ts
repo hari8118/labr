@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { Game } from './game/Game';
 import { Input } from './input/Input';
 import { Ambience } from './audio/Ambience';
@@ -61,7 +62,7 @@ function boot(): void {
       onDeath: (floor) => {
         input.enabled = false;
         input.reset();
-        game.attackHeld = false;
+        game.cancelInput();
         $('dead-info').textContent = `You reached floor ${floor}. Try this floor again with a new layout and the items you had when you entered it.`;
         $('dead').classList.remove('hidden');
       },
@@ -123,13 +124,58 @@ function boot(): void {
     input.sprintToggle = !input.sprintToggle;
     sprintBtn.classList.toggle('on', input.sprintToggle);
   });
+  // Attack (§14.1): tap = attack, hold 0.6 s = heavy attack
   const attackBtn = $('btn-attack');
-  tap(attackBtn, () => {
-    game.attackHeld = true;
-    game.attack();
-  });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) attackBtn.addEventListener(ev, () => (game.attackHeld = false));
+  tap(attackBtn, () => game.attackPress());
+  for (const ev of ['pointerup', 'pointercancel']) attackBtn.addEventListener(ev, () => game.attackRelease());
   tap($('btn-use'), () => game.interact());
+
+  // Throw (§14.1): hold to aim with the arc (drag to turn), release to throw, release on ✖ to cancel
+  const throwBtn = $('btn-throw');
+  const cancelZone = $('throw-cancel');
+  let throwId: number | null = null;
+  let tx = 0;
+  let ty = 0;
+  const overCancel = (e: PointerEvent) => {
+    const r = cancelZone.getBoundingClientRect();
+    return e.clientX >= r.left - 10 && e.clientX <= r.right + 10 && e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10;
+  };
+  throwBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (throwId !== null) return;
+    game.aimStart();
+    if (!game.isAiming) return;
+    throwId = e.pointerId;
+    tx = e.clientX;
+    ty = e.clientY;
+    throwBtn.setPointerCapture(e.pointerId);
+    cancelZone.classList.remove('hidden', 'hot');
+  });
+  throwBtn.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== throwId) return;
+    input.addLook((e.clientX - tx) * 0.7, (e.clientY - ty) * 0.7);
+    tx = e.clientX;
+    ty = e.clientY;
+    cancelZone.classList.toggle('hot', overCancel(e));
+  });
+  const endThrow = (e: PointerEvent, cancel: boolean) => {
+    if (e.pointerId !== throwId) return;
+    throwId = null;
+    cancelZone.classList.add('hidden');
+    if (cancel || overCancel(e)) game.aimCancel();
+    else game.aimRelease();
+  };
+  throwBtn.addEventListener('pointerup', (e) => endThrow(e, false));
+  throwBtn.addEventListener('pointercancel', (e) => endThrow(e, true));
+
+  // tap the minimap for the full map; the game keeps running (§14.1)
+  const minimapEl = $('minimap');
+  minimapEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    minimapEl.classList.toggle('big');
+  });
 
   // backpack slots: tap to use, hold to drop
   document.querySelectorAll<HTMLButtonElement>('#slots .slot').forEach((el) => {
@@ -163,22 +209,40 @@ function boot(): void {
     game.retry();
     input.enabled = true;
   };
-  $('btn-menu').onclick = () => {
-    $('dead').classList.add('hidden');
+  const toTitle = () => {
     showHud(false);
+    input.enabled = false;
+    input.reset();
+    game.cancelInput();
+    minimapEl.classList.remove('big');
     game.newGame();
     game.state = 'title';
     $('title').classList.remove('hidden');
   };
+  $('btn-menu').onclick = () => {
+    $('dead').classList.add('hidden');
+    toTitle();
+  };
 
   // ----- settings -----
   let before: Game['state'] = 'play';
+  const leaveBtn = $('btn-leave');
+  let leaveArmed = false;
+  let leaveTimer = 0;
+  const disarmLeave = () => {
+    leaveArmed = false;
+    leaveBtn.textContent = 'Leave';
+    leaveBtn.classList.remove('danger');
+  };
+  const settingsOpen = () => !$('settings').classList.contains('hidden');
   const openSettings = () => {
+    if (settingsOpen()) return;
     refreshSettings();
+    disarmLeave();
     $('settings').classList.remove('hidden');
     input.enabled = false;
     input.reset();
-    game.attackHeld = false;
+    game.cancelInput();
     before = game.state;
     if (game.state === 'play') game.state = 'pause';
   };
@@ -189,6 +253,20 @@ function boot(): void {
   };
   tap($('btn-settings'), openSettings);
   $('btn-close').onclick = closeSettings;
+  // Leave the run (two taps, so it can't happen by accident)
+  leaveBtn.onclick = () => {
+    if (!leaveArmed) {
+      leaveArmed = true;
+      leaveBtn.textContent = 'Tap again: end this run';
+      leaveBtn.classList.add('danger');
+      clearTimeout(leaveTimer);
+      leaveTimer = window.setTimeout(disarmLeave, 3000);
+      return;
+    }
+    disarmLeave();
+    $('settings').classList.add('hidden');
+    toTitle();
+  };
   $('btn-newmaze').onclick = () => {
     game.retry();
     closeSettings();
@@ -240,14 +318,26 @@ function boot(): void {
     $('voice').classList.add('hidden');
   };
 
-  // pause audio in the background (§23 lifecycle)
+  // going to the background pauses the game and its sound (§23 lifecycle)
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       ambience.suspend();
       input.reset();
-      game.attackHeld = false;
+      game.cancelInput();
+      if (game.state === 'play') openSettings();
     } else ambience.resume();
   });
+
+  // Android Back button: close what is open, pause while playing, leave from the title
+  if (Capacitor.isNativePlatform()) {
+    void App.addListener('backButton', () => {
+      if (!$('voice').classList.contains('hidden')) $('voice-close').click();
+      else if (settingsOpen()) closeSettings();
+      else if (minimapEl.classList.contains('big')) minimapEl.classList.remove('big');
+      else if (game.state === 'play') openSettings();
+      else if (!$('title').classList.contains('hidden')) void App.minimizeApp();
+    });
+  }
 
   // for automated tests
   (window as unknown as { __game: Game }).__game = game;

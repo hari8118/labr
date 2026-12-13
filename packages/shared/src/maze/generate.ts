@@ -314,10 +314,70 @@ export function ensureCoverage(m: Maze, locks: Locks, sigils: number[], maxDist:
       }
     }
     if (!uncovered) return true;
-    if (bestGain <= 0) return false;
-    setWall(m, bx, by, bd, false);
+    if (bestGain > 0) {
+      setWall(m, bx, by, bd, false);
+      continue;
+    }
+    // No single wall helps (a whole pocket is far away): open a route instead, from the
+    // farthest cell to covered ground through walls that may change.
+    let worst = -1;
+    let worstD = -1;
+    for (let c = 0; c < dist.length; c++) {
+      const d = dist[c] < 0 ? 1 << 20 : dist[c];
+      if (d > maxDist && d > worstD) {
+        worstD = d;
+        worst = c;
+      }
+    }
+    if (worst < 0 || !openRoute(m, locks, dist, worst)) return false;
   }
   return false;
+}
+
+/**
+ * Opens the walls along the shortest route from cell `from` to already-covered ground, moving
+ * through open edges and through any wall that is not locked. Such a route always exists within
+ * the coverage limit during a Shift: locked walls never change, and the floor's first layout
+ * (which used only those edges and some unlocked ones) covered every cell.
+ */
+function openRoute(m: Maze, locks: Locks, dist: Int32Array, from: number): boolean {
+  const n = m.w * m.h;
+  const steps = new Int32Array(n).fill(-1);
+  const prev = new Int32Array(n).fill(-1);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = from;
+  steps[from] = 0;
+  let best = -1;
+  let bestCost = Infinity;
+  while (head < tail) {
+    const c = queue[head++];
+    if (steps[c] >= bestCost) break;
+    if (dist[c] >= 0 && dist[c] + steps[c] < bestCost) {
+      bestCost = dist[c] + steps[c];
+      best = c;
+    }
+    const x = cx(m, c);
+    const y = cy(m, c);
+    for (const d of DIRS) {
+      const nx = x + DX[d];
+      const ny = y + DY[d];
+      if (!inBounds(m, nx, ny) || (hasWall(m, x, y, d) && isLocked(m, locks, x, y, d))) continue;
+      const nb = ny * m.w + nx;
+      if (steps[nb] >= 0) continue;
+      steps[nb] = steps[c] + 1;
+      prev[nb] = c;
+      queue[tail++] = nb;
+    }
+  }
+  if (best < 0) return false;
+  for (let c = best; c !== from; c = prev[c]) {
+    const p = prev[c];
+    const d: Dir = c === p + 1 ? E : c === p - 1 ? W : c === p + m.w ? S : N;
+    if (hasWall(m, cx(m, p), cy(m, p), d)) setWall(m, cx(m, p), cy(m, p), d, false);
+  }
+  return true;
 }
 
 export function generateFloor(opts: GenOptions): Floor {

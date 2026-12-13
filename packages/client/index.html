@@ -16,6 +16,7 @@
 
     <div id="vignette"></div>
     <div id="hurt"></div>
+    <div id="dmg-dir"></div>
     <div id="hud" class="hidden">
       <div id="bars">
         <div id="hp" class="bar"><div id="hp-fill" class="fill"></div><span id="hp-text"></span></div>
@@ -28,16 +29,19 @@
         <div id="objective"></div>
       </div>
       <div id="shift-big" class="hidden"></div>
+      <div id="guide" class="hidden"><i>⬆</i><span>Nearest sigil</span></div>
       <canvas id="minimap"></canvas>
       <button id="btn-settings" class="hud-btn" aria-label="Settings">⚙</button>
       <div id="slots">
-        <button class="slot weapon" data-slot="w"><span class="icon"></span><span class="sub"></span></button>
+        <button class="slot weapon" data-slot="w"><span class="icon"></span><span class="pips hidden"><i></i><i></i><i></i><i></i><i></i></span></button>
         <button class="slot" data-slot="0"><span class="icon"></span><span class="sub"></span></button>
         <button class="slot" data-slot="1"><span class="icon"></span><span class="sub"></span></button>
         <button class="slot" data-slot="2"><span class="icon"></span><span class="sub"></span></button>
       </div>
       <button id="btn-use" class="hud-btn hidden" aria-label="Interact"><span></span></button>
-      <button id="btn-attack" class="hud-btn" aria-label="Attack">⚔</button>
+      <button id="btn-attack" class="hud-btn" aria-label="Attack (hold for a heavy attack)">⚔</button>
+      <button id="btn-throw" class="hud-btn hidden" aria-label="Throw (hold to aim)">💣</button>
+      <div id="throw-cancel" class="hidden">✖<span>Cancel</span></div>
       <button id="btn-camera" class="hud-btn" aria-label="Switch camera">FPP</button>
       <button id="btn-sprint" class="hud-btn" aria-label="Sprint toggle">🏃</button>
     </div>
@@ -61,7 +65,7 @@
         <p class="sub">The Stone Catacombs</p>
         <p class="tap" id="tap">Loading…</p>
         <p class="hint">Find 3 Rune Stones · place them on the Altar · reach the stairway down<br />When the bell tolls, the walls move: stand on a blue sigil or be crushed</p>
-        <p class="hint">Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ attack · tap a slot to use it, hold to drop</p>
+        <p class="hint">Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ tap to attack, hold for a heavy blow · 💣 hold to aim, release to throw · tap a slot to use it, hold to drop · tap the map to enlarge it</p>
         <p id="version" class="version"></p>
       </div>
     </div>
@@ -71,6 +75,7 @@
         <h2>Settings</h2>
         <div id="settings-body"></div>
         <div class="buttons">
+          <button id="btn-leave">Leave</button>
           <button id="btn-newmaze">Restart floor</button>
           <button id="btn-voice">Voice test</button>
           <button id="btn-close" class="primary">Resume</button>

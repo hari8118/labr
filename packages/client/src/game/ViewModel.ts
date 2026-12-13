@@ -15,7 +15,7 @@ const STRIKE = new THREE.Euler(-1.55, -0.35, 0.95);
  */
 export class ViewModel {
   readonly scene = new THREE.Scene();
-  private root = new THREE.Group();
+  readonly root = new THREE.Group();
   private torchHolder = new THREE.Group();
   private weaponHolder = new THREE.Group();
   private weapon: THREE.Object3D | null = null;
@@ -67,9 +67,13 @@ export class ViewModel {
     this.weaponHolder.setRotationFromEuler(kind === 'fists' ? new THREE.Euler() : REST);
   }
 
+  /** 0..1 while Attack is held: the weapon is drawn back (a heavy attack is ready at 1). */
+  charge = 0;
+
   attack(duration: number): void {
     this.swingT = 0;
     this.swingDur = duration;
+    this.charge = 0;
   }
 
   update(dt: number, camera: THREE.Camera, bob: number, moving: number, torchLight: number): void {
@@ -121,7 +125,16 @@ export class ViewModel {
         wx -= Math.sin(Math.min(1, p) * Math.PI) * 0.12;
       }
     } else if (!fists) {
-      this.weaponHolder.setRotationFromEuler(REST);
+      // holding Attack draws the weapon back toward the wind-up pose
+      if (this.charge > 0) {
+        this.q0.setFromEuler(REST);
+        this.q1.setFromEuler(WINDUP);
+        this.qa.slerpQuaternions(this.q0, this.q1, Math.min(1, this.charge) * 0.9);
+        this.weaponHolder.quaternion.copy(this.qa);
+        wy += this.charge * 0.05;
+      } else this.weaponHolder.setRotationFromEuler(REST);
+    } else if (this.charge > 0) {
+      wz += this.charge * 0.08;
     }
     this.weaponHolder.position.set(wx, wy, wz);
 

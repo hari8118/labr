@@ -77,12 +77,27 @@ export class HandTorch {
     }
   }
 
+  /** Fuel: 1 = full flame, shrinking in the last minute, 0 = burnt out (only embers glow, §9.4). */
+  level = 1;
+
   update(time: number): void {
+    const lit = this.level > 0;
+    this.flame.visible = this.inner.visible = lit;
     const f = 0.85 + Math.sin(time * 14) * 0.08 + Math.sin(time * 27.3) * 0.07;
-    this.flame.scale.set(1 + (f - 1) * 0.5, f, 1 + (f - 1) * 0.5);
-    this.inner.scale.set(1, 0.9 + (f - 0.85), 1);
+    const k = 0.55 + 0.45 * Math.min(1, this.level);
+    this.flame.scale.set((1 + (f - 1) * 0.5) * k, f * k, (1 + (f - 1) * 0.5) * k);
+    this.inner.scale.set(k, (0.9 + (f - 0.85)) * k, k);
     this.flame.rotation.y = time * 2;
-    this.glow.material.opacity = 0.75 + (f - 0.85) * 1.2;
+    const glow = this.glow.material;
+    if (lit) {
+      glow.color.setHex(0xffb070);
+      glow.opacity = (0.75 + (f - 0.85) * 1.2) * (0.6 + 0.4 * Math.min(1, this.level));
+      this.glow.scale.setScalar(0.9 * k);
+    } else {
+      glow.color.setHex(0xff4a1a);
+      glow.opacity = 0.3 + Math.sin(time * 3) * 0.06;
+      this.glow.scale.setScalar(0.28);
+    }
   }
 
   dispose(): void {
