@@ -1,0 +1,330 @@
+:root {
+  --stone: #d9c7a8;
+  --ember: #ff9a46;
+  --sigil: #6b8fff;
+  --panel: rgba(16, 12, 10, 0.94);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: var(--stone);
+  font-family: Georgia, 'Times New Roman', serif;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+#game {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#touch {
+  position: fixed;
+  inset: 0;
+  touch-action: none;
+}
+.hidden {
+  display: none !important;
+}
+
+/* joystick */
+#joy-base {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  border: 2px solid rgba(217, 199, 168, 0.35);
+  background: rgba(20, 15, 12, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+#joy-base.on {
+  opacity: 1;
+}
+#joy-base.sprint {
+  border-color: var(--ember);
+  box-shadow: 0 0 18px rgba(255, 154, 70, 0.45);
+}
+#joy-knob {
+  position: absolute;
+  left: 32px;
+  top: 32px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(217, 199, 168, 0.55);
+}
+
+/* HUD */
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+#stats {
+  position: absolute;
+  left: calc(10px + var(--safe-l));
+  top: 8px;
+  margin: 0;
+  font: 11px/1.35 ui-monospace, Menlo, monospace;
+  color: #cfe6b0;
+  text-shadow: 0 1px 2px #000;
+  white-space: pre;
+}
+#stamina {
+  position: absolute;
+  left: calc(14px + var(--safe-l));
+  bottom: 14px;
+  width: 160px;
+  height: 7px;
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(217, 199, 168, 0.3);
+  border-radius: 4px;
+  overflow: hidden;
+}
+#stamina-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #a8d46a, #e0e88a);
+}
+#stamina.low #stamina-fill {
+  background: #d9573a;
+}
+#minimap {
+  position: absolute;
+  right: calc(12px + var(--safe-r));
+  top: 10px;
+  width: 132px;
+  height: 132px;
+  border: 1px solid rgba(217, 199, 168, 0.35);
+  border-radius: 6px;
+}
+.hud-btn {
+  position: absolute;
+  pointer-events: auto;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 2px solid rgba(217, 199, 168, 0.45);
+  background: rgba(18, 13, 10, 0.55);
+  color: var(--stone);
+  font: bold 14px Georgia, serif;
+  touch-action: none;
+}
+.hud-btn:active,
+.hud-btn.on {
+  background: rgba(255, 154, 70, 0.35);
+  border-color: var(--ember);
+}
+#btn-settings {
+  right: calc(154px + var(--safe-r));
+  top: 10px;
+  width: 44px;
+  height: 44px;
+  font-size: 22px;
+}
+#btn-camera {
+  right: calc(24px + var(--safe-r));
+  bottom: 110px;
+}
+#btn-sprint {
+  right: calc(90px + var(--safe-r));
+  bottom: 40px;
+  font-size: 22px;
+}
+
+/* overlays */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+#title {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.88));
+  cursor: pointer;
+}
+#title h1 {
+  margin: 0;
+  font-size: clamp(34px, 9vh, 72px);
+  letter-spacing: 0.12em;
+  color: #e9d6b4;
+  text-shadow: 0 0 22px rgba(255, 140, 50, 0.45), 0 3px 0 #000;
+  line-height: 1;
+}
+#title h1 span {
+  font-size: 0.62em;
+  letter-spacing: 0.42em;
+  color: var(--ember);
+}
+#title .sub {
+  margin: 14px 0 0;
+  opacity: 0.8;
+  letter-spacing: 0.08em;
+}
+#title .tap {
+  margin: 26px 0 6px;
+  font-size: 20px;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+#title .hint {
+  font-size: 12px;
+  opacity: 0.65;
+  max-width: 520px;
+  margin: 10px auto 0;
+}
+.version {
+  font: 11px ui-monospace, monospace;
+  opacity: 0.45;
+  margin-top: 16px;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.panel {
+  background: rgba(0, 0, 0, 0.55);
+}
+.panel-inner {
+  background: var(--panel);
+  border: 1px solid rgba(217, 199, 168, 0.3);
+  border-radius: 10px;
+  padding: 14px 18px;
+  width: min(560px, 92vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  text-align: left;
+  touch-action: pan-y;
+}
+.panel h2 {
+  margin: 0 0 8px;
+  color: var(--ember);
+  letter-spacing: 0.08em;
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(217, 199, 168, 0.1);
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.row small {
+  width: 100%;
+  opacity: 0.55;
+  font-size: 11px;
+}
+.row input[type='range'] {
+  width: 46%;
+  accent-color: var(--ember);
+}
+.row input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--ember);
+}
+select,
+button {
+  font: 14px Georgia, serif;
+  color: var(--stone);
+  background: #2a211b;
+  border: 1px solid rgba(217, 199, 168, 0.35);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+button.primary {
+  background: #7a3d16;
+  border-color: var(--ember);
+}
+.buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.device,
+.small {
+  font: 11px/1.4 ui-monospace, monospace;
+  opacity: 0.55;
+}
+#voice-log {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  font-size: 14px;
+}
+#voice-log li.ok::before {
+  content: '✔ ';
+  color: #8fd46a;
+}
+#voice-log li.bad::before {
+  content: '✖ ';
+  color: #e2553a;
+}
+.meter {
+  height: 12px;
+  background: #000;
+  border: 1px solid rgba(217, 199, 168, 0.3);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 8px 0;
+}
+#voice-meter {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #6b8fff, #8fd46a);
+}
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 70px;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  background: var(--panel);
+  border: 1px solid rgba(255, 154, 70, 0.5);
+  border-radius: 8px;
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
+  font-size: 14px;
+}
+#toast.show {
+  opacity: 1;
+}
+#rotate {
+  display: none;
+  background: #000;
+  font-size: 22px;
+  z-index: 50;
+}
+@media (orientation: portrait) {
+  #rotate {
+    display: flex;
+  }
+}
+#unsupported {
+  background: #000;
+  z-index: 60;
+  padding: 24px;
+}

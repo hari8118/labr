@@ -1,0 +1,21 @@
+{
+  "name": "labyrinth-dungeon",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @ld/client",
+    "build": "npm run build -w @ld/client",
+    "typecheck": "tsc -p packages/shared && tsc -p packages/client",
+    "test": "vitest run",
+    "android:sync": "npm run build && npm run cap:sync -w @ld/client"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}
