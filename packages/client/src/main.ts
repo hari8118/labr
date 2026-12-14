@@ -608,20 +608,27 @@ function boot(): void {
     } else ambience.resume();
   });
 
-  // Android Back button: close what is open, pause while playing, leave from the title
+  // Android Back button: close what is open, pause while playing, leave from the title.
+  // Returns 'exit' when the app should go to the background.
+  const onBack = (): 'done' | 'exit' => {
+    if (!$('voice').classList.contains('hidden')) $('voice-close').click();
+    else if (settingsOpen()) closeSettings();
+    else if (isOpen('how')) show('how', false);
+    else if (isOpen('records')) show('records', false);
+    else if (isOpen('newrun')) show('newrun', false);
+    else if (isOpen('rest') || isOpen('victory') || isOpen('dead')) return 'done';
+    else if (minimapEl.classList.contains('big')) minimapEl.classList.remove('big');
+    else if (game.state === 'play') openSettings();
+    else if (!$('title').classList.contains('hidden')) return 'exit';
+    return 'done';
+  };
   if (Capacitor.isNativePlatform()) {
     void App.addListener('backButton', () => {
-      if (!$('voice').classList.contains('hidden')) $('voice-close').click();
-      else if (settingsOpen()) closeSettings();
-      else if (isOpen('how')) show('how', false);
-      else if (isOpen('records')) show('records', false);
-      else if (isOpen('newrun')) show('newrun', false);
-      else if (isOpen('rest') || isOpen('victory') || isOpen('dead')) return;
-      else if (minimapEl.classList.contains('big')) minimapEl.classList.remove('big');
-      else if (game.state === 'play') openSettings();
-      else if (!$('title').classList.contains('hidden')) void App.minimizeApp();
+      if (onBack() === 'exit') void App.minimizeApp();
     });
   }
+  // the light Android wrapper (no Capacitor) calls this from its own Back handler
+  (window as unknown as { __ldBack: () => string }).__ldBack = onBack;
 
   // for automated tests
   (window as unknown as { __game: Game }).__game = game;

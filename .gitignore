@@ -9,3 +9,4 @@ packages/client/android/local.properties
 packages/client/android/.idea/
 packages/client/android/app/src/main/assets/public/
 packages/client/android/capacitor-cordova-android-plugins/
+dist-apk/
