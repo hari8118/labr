@@ -8,8 +8,19 @@ export interface PlayOptions {
   restart?: boolean;
 }
 
+/** What the monster code needs from a body: a KayKit Avatar or a procedural one (ProcBody). */
+export interface Body {
+  readonly root: THREE.Group;
+  readonly model: THREE.Object3D;
+  current: string;
+  play(name: string, opts?: PlayOptions): void;
+  duration(name: string): number;
+  update(dt: number): void;
+  dispose(): void;
+}
+
 /** An animated KayKit character: one mixer, actions created on demand from shared clips. */
-export class Avatar {
+export class Avatar implements Body {
   readonly root = new THREE.Group();
   readonly mixer: THREE.AnimationMixer;
   current = '';

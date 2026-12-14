@@ -14,6 +14,7 @@ export interface InventoryState {
   torch: number;
   armor: number;
   satchel: boolean;
+  torchUp?: boolean;
 }
 
 /**
@@ -34,6 +35,8 @@ export class Inventory {
   shieldSlot = -1;
   /** Backpack slot of the goggles being worn, or -1. */
   gogglesSlot = -1;
+  /** The torch is held up (false: lowered and hidden by the player, for stealth). */
+  torchUp = true;
 
   get runes(): number {
     return this.pack.reduce((n, s) => n + (s?.kind === 'rune' ? s.count : 0), 0);
@@ -51,7 +54,12 @@ export class Inventory {
 
   /** The torch is in your hand and burning (not put away for the shield or goggles). */
   get torchLit(): boolean {
-    return this.torch > 0 && !this.shield && !this.goggles;
+    return this.torch > 0 && this.torchUp && !this.shield && !this.goggles;
+  }
+
+  /** Spare torches in the backpack. */
+  get spareTorches(): number {
+    return this.pack.reduce((n, s) => n + (s?.kind === 'torch' ? s.count : 0), 0);
   }
 
   has(kind: ItemKind): boolean {
@@ -65,12 +73,20 @@ export class Inventory {
   /** Can this item go into the backpack (a free slot or a stack with room)? */
   hasRoom(kind: ItemKind): boolean {
     const def = ITEMS[kind];
+    if (def.slot === 'weapon') return this.pack.includes(null);
     return this.pack.some((s) => !s || (s.kind === kind && s.count + def.uses <= def.stack && ITEM_CHARGE[kind] === undefined));
   }
 
   /** Add to the backpack. `count` = units (uses for chalk/compass/flint). */
   addToPack(kind: ItemKind, count = ITEMS[kind].uses, charge?: number): boolean {
     const def = ITEMS[kind];
+    if (def.slot === 'weapon') {
+      // a spare weapon: one per slot, its charge is its durability
+      const free = this.pack.indexOf(null);
+      if (free < 0) return false;
+      this.pack[free] = { kind, count: 1, charge: charge ?? WEAPONS[kind as WeaponKind].durability };
+      return true;
+    }
     if (ITEM_CHARGE[kind] === undefined) {
       const stack = this.pack.find((s) => s && s.kind === kind && s.count + count <= def.stack);
       if (stack) {
@@ -130,6 +146,39 @@ export class Inventory {
     return old;
   }
 
+  /** Put the weapon in hand into the backpack (fists ready). False if there is no room. */
+  stowWeapon(): boolean {
+    if (this.weapon === 'fists') return false;
+    const free = this.pack.indexOf(null);
+    if (free < 0) return false;
+    this.pack[free] = { kind: this.weapon, count: 1, charge: this.durability };
+    this.weapon = 'fists';
+    this.durability = Infinity;
+    return true;
+  }
+
+  /** Take a weapon out of the backpack; the one in hand goes into its slot. */
+  equipFromPack(index: number): boolean {
+    const s = this.pack[index];
+    if (!s || ITEMS[s.kind].slot !== 'weapon') return false;
+    const old = this.weapon;
+    const oldDur = this.durability;
+    this.weapon = s.kind as WeaponKind;
+    this.durability = s.charge ?? WEAPONS[this.weapon].durability;
+    this.pack[index] = old === 'fists' ? null : { kind: old, count: 1, charge: oldDur };
+    return true;
+  }
+
+  /** Light a spare torch from the backpack. */
+  lightSpare(): boolean {
+    const i = this.find('torch');
+    if (i < 0) return false;
+    this.takeOne(i);
+    this.torch = TORCH_BURN;
+    this.torchUp = true;
+    return true;
+  }
+
   /** Empty the main hand (the weapon was thrown). */
   unequip(): void {
     this.weapon = 'fists';
@@ -156,6 +205,7 @@ export class Inventory {
       torch: this.torch,
       armor: this.armor,
       satchel: this.satchel,
+      torchUp: this.torchUp,
     };
   }
 
@@ -169,6 +219,7 @@ export class Inventory {
     });
     this.torch = s.torch;
     this.armor = s.armor ?? 0;
+    this.torchUp = s.torchUp ?? true;
     this.shieldSlot = -1;
     this.gogglesSlot = -1;
   }

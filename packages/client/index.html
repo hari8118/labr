@@ -6,7 +6,8 @@
     <meta name="theme-color" content="#000000" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>Labyrinth Dungeon</title>
-    <meta name="claude:search" content="A first-person and third-person 3D dungeon maze survival game. Explore dark torch-lit stone catacombs, fight skeleton monsters with a bat, sword, fire stick or grenades, collect three rune stones for the altar, and reach the stairway down. Every few minutes the labyrinth walls shift: stand on a glowing blue sigil or be crushed. Touch joystick or WASD controls." />
+    <link rel="icon" href="icon.png" />
+    <meta name="claude:search" content="A first-person and third-person 3D dungeon maze survival game. Explore six dark worlds of stone, skulls, thorn vines, energy fields, ice and magma, fight skeletons, spiders, witches, mummies, brutes, archers and killer rabbits with a bat, sword, fire stick or grenades, collect three rune stones for the altar, and reach the stairway down. Every few minutes the labyrinth walls shift: stand on a glowing blue sigil or be crushed. Touch joystick or WASD controls." />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
@@ -24,6 +25,8 @@
         <div id="stamina" class="bar"><div id="stamina-fill" class="fill"></div><span id="stamina-label"></span></div>
         <div id="torchbar" class="bar thin"><div id="torch-fill" class="fill"></div></div>
         <div id="armorbar" class="bar thin hidden"><div id="armor-fill" class="fill"></div></div>
+        <div id="xprow"><span id="level">LV 1</span><div id="xpbar" class="bar thin"><div id="xp-fill" class="fill"></div></div></div>
+        <div id="xp-pop"></div>
         <pre id="stats"></pre>
       </div>
       <div id="top">
@@ -34,24 +37,26 @@
       <div id="boss" class="hidden"><span>THE WARDEN</span><div class="bar"><div id="boss-fill" class="fill"></div></div></div>
       <div id="guide" class="hidden"><i>⬆</i><span>Nearest sigil</span></div>
       <canvas id="minimap"></canvas>
-      <button id="btn-settings" class="hud-btn" aria-label="Settings">⚙</button>
+      <button id="btn-settings" class="hud-btn" aria-label="Settings" data-icon="settings"></button>
       <div id="slots">
+        <button class="slot offhand" data-slot="t" aria-label="Torch: tap to raise or lower"><span class="icon"></span><span class="sub"></span><span class="charge"><i></i></span></button>
         <button class="slot weapon" data-slot="w"><span class="icon"></span><span class="pips hidden"><i></i><i></i><i></i><i></i><i></i></span></button>
         <button class="slot" data-slot="0"><span class="icon"></span><span class="sub"></span><span class="charge hidden"><i></i></span></button>
         <button class="slot" data-slot="1"><span class="icon"></span><span class="sub"></span><span class="charge hidden"><i></i></span></button>
         <button class="slot" data-slot="2"><span class="icon"></span><span class="sub"></span><span class="charge hidden"><i></i></span></button>
       </div>
       <button id="btn-use" class="hud-btn hidden" aria-label="Interact"><span></span></button>
-      <button id="btn-attack" class="hud-btn" aria-label="Attack (hold for a heavy attack)">⚔</button>
-      <button id="btn-throw" class="hud-btn hidden" aria-label="Throw (hold to aim)">💣</button>
+      <button id="btn-attack" class="hud-btn" aria-label="Attack (hold for a heavy attack)" data-icon="attack"></button>
+      <button id="btn-throw" class="hud-btn hidden" aria-label="Throw (hold to aim)" data-icon="grenade"></button>
       <div id="throw-cancel" class="hidden">✖<span>Cancel</span></div>
       <button id="btn-camera" class="hud-btn" aria-label="Switch camera">FPP</button>
-      <button id="btn-sprint" class="hud-btn" aria-label="Sprint toggle">🏃</button>
-      <button id="btn-crouch" class="hud-btn" aria-label="Crouch toggle">⬇</button>
+      <button id="btn-sprint" class="hud-btn" aria-label="Sprint toggle" data-icon="sprint"></button>
+      <button id="btn-crouch" class="hud-btn" aria-label="Crouch toggle" data-icon="crouch"></button>
       <div id="tip"></div>
     </div>
     <div id="banner"><div class="big"></div><div class="small"></div></div>
     <div id="fade"></div>
+    <div id="flash"></div>
 
     <div id="dead" class="overlay panel hidden">
       <div class="panel-inner center">
@@ -68,7 +73,7 @@
     <div id="title" class="overlay">
       <div class="title-inner">
         <h1>LABYRINTH<br /><span>DUNGEON</span></h1>
-        <p class="sub">The Stone Catacombs</p>
+        <p class="sub">Six worlds. The walls move.</p>
         <p class="tap" id="tap">Loading…</p>
         <div id="menu" class="menu hidden">
           <button id="m-continue" class="primary hidden">Continue</button>
@@ -105,13 +110,17 @@
         <h3>The Shift</h3>
         <p>Every few minutes the walls move. When the bell tolls you have 30 seconds: stand on a glowing blue sigil or be crushed. From Floor 3 some sigils are cracked: they flicker and go dark at the last moment. Skeletons caught off a sigil are crushed too.</p>
         <h3>Light</h3>
-        <p>Your torch lights about 9 m and burns for 3 minutes. Without light you see almost nothing. The 🔥 Fire Stick lights much farther (14 m) and burns skeletons. 🥽 Night Goggles show the dark in green but put the torch away. 🕯 Torches and ✨ Flint relight you. 🎇 Flares light an area for 30 s.</p>
+        <p>Your torch (the slot left of your weapon: tap to raise or lower it) lights about 9 m and burns for 6 minutes. Spare torches light themselves when it burns out, and you can take a torch from any burning wall bracket. Without light you see almost nothing. The 🔥 Fire Stick lights much farther (14 m) and burns monsters. 🥽 Night Goggles show the dark in green but put the torch away. 🕯 Torches and ✨ Flint relight you. 🎇 Flares light an area for 30 s.</p>
         <h3>Controls</h3>
-        <p>Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ tap to attack, hold for a heavy blow · 💣 hold to aim, release to throw · ⬇ crouch (quiet) · tap a slot to use it, hold to drop · tap the map to enlarge it · 📷 FPP/TPP (hold to swap shoulder).</p>
+        <p>Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ tap to attack, hold for a heavy blow · 💣 hold to aim, release to throw · ⬇ crouch (quiet) · tap a slot to use it, hold to drop · tap your weapon to put it in the backpack, tap a weapon in the backpack to hold it · tap the map to enlarge it · 📷 FPP/TPP (hold to swap shoulder).</p>
         <h3>Items</h3>
         <p>🏏 Bat and 🗡 Sword · ✚ Medkit and 🌿 Herbs heal · 💣 Grenades blow holes in walls · 🖍 Chalk marks walls · 🧭 Compass points the way · 📜 Map Scroll reveals the map · 🧥 Vest and 🛡 Shield protect you · 🎒 Satchel adds 2 slots · 🕊 Phoenix Feather brings you back once. Glints show rarity: white, green, violet. Stone chests in dead ends hold better items.</p>
         <h3>Dangers</h3>
-        <p>Skeletons are bigger than you and hunt by sight and sound: sprinting is loud, crouching is quiet. Traps: darker floor plates (spikes, darts), fire grates that breathe flame, and cracked ceilings that drop rocks (watch for dust). From Floor 3 the Warden wakes. It hunts by sound and cannot die until the last floor.</p>
+        <p>Monsters hunt by sight and sound: sprinting is loud, crouching is quiet. Some are Big or Giant (up to 2.5×): much tougher and harder-hitting, but slower. Skeletons call each other. Spiders hide on the ceiling and spit webs, but fear fire. Witches curse your stamina, teleport and call crawlers, but are frail. Mummies grab and slow you and heal in the dark: burn them. Brutes go berserk and charge, then stop to catch their breath: hit them then. Archers shoot from range and back away: close in. Killer rabbits hunt in packs and flee when alone. Traps: darker floor plates (spikes, darts), fire grates that breathe flame, and cracked ceilings that drop rocks (watch for dust). From Floor 3 the Warden wakes. It hunts by sound and cannot die until the last floor.</p>
+        <h3>Worlds</h3>
+        <p>Floor 1 Stone Catacombs · 2 Skull Ossuary · 3 Thorn Hedge · 4 Energy Fields · 5 Frozen Crypt · 6 Magma Forge. Each world has its own monsters and more of certain items.</p>
+        <h3>Your hero</h3>
+        <p>Killing monsters, finding runes, opening chests, surviving shifts and clearing floors give XP. Each level gives more health, stamina and damage, and a perk point to spend in the Rest Chamber.</p>
         <div class="buttons"><button id="how-close" class="primary">Close</button></div>
       </div>
     </div>
@@ -130,6 +139,10 @@
       <div class="panel-inner">
         <h2>Rest Chamber</h2>
         <p id="rest-info" class="small"></p>
+        <div id="perk-box" class="hidden">
+          <h3 id="perk-title">Choose a perk</h3>
+          <div id="perk-list" class="choice"></div>
+        </div>
         <h3>Swap Shrine</h3>
         <p class="small">Offer 2 items from your backpack for 1 random item of a higher tier.</p>
         <div id="shrine-slots" class="choice"></div>

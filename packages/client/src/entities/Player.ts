@@ -53,6 +53,13 @@ export class Player {
   /** How far the eyes are lowered right now (eases in and out). */
   eyeDrop = 0;
   onFootstep?: (sprinting: boolean) => void;
+  /** Most stamina you can have (grows with your level, §8.4). */
+  staminaMax = STAMINA_MAX;
+  /** Walking/running speed bonus from your level. */
+  speedBonus = 1;
+  /** Held back by a web or a mummy's grip: speed factor and seconds left. */
+  slowK = 1;
+  slowFor = 0;
   private restTimer = 0;
   private lastStepSign = 1;
   private kx = 0;
@@ -78,13 +85,13 @@ export class Player {
 
   /** 1 when rested, falling to PLAYER.tiredSpeed at 0 stamina (below the tired threshold). */
   get legs(): number {
-    const f = this.stamina / STAMINA_MAX;
+    const f = this.stamina / this.staminaMax;
     if (f >= PLAYER.tiredBelow) return 1;
     return PLAYER.tiredSpeed + (1 - PLAYER.tiredSpeed) * (f / PLAYER.tiredBelow);
   }
 
   get tired(): boolean {
-    return this.stamina / STAMINA_MAX < PLAYER.tiredBelow;
+    return this.stamina / this.staminaMax < PLAYER.tiredBelow;
   }
 
   /** Use stamina for an action. Returns the fraction that was available (weak swing if < 1). */
@@ -100,6 +107,12 @@ export class Player {
   knock(dx: number, dz: number): void {
     this.kx += dx;
     this.kz += dz;
+  }
+
+  /** Webbed or grabbed: move at k × speed for a few seconds (the strongest hold wins). */
+  slow(k: number, seconds: number): void {
+    if (this.slowFor <= 0 || k <= this.slowK) this.slowK = k;
+    this.slowFor = Math.max(this.slowFor, seconds);
   }
 
   heal(n: number, cap = this.maxHealth): void {
@@ -118,6 +131,10 @@ export class Player {
     if (!this.alive) mx = my = 0;
     this.backwards = moving && my < -0.3;
     if (this.invulnerable > 0) this.invulnerable -= dt;
+    if (this.slowFor > 0) {
+      this.slowFor -= dt;
+      if (this.slowFor <= 0) this.slowK = 1;
+    }
 
     // stamina: sprint drains 15/s, regenerates 20/s after 1 s of rest
     if (this.exhausted && this.stamina >= PLAYER.recoverAt) this.exhausted = false;
@@ -132,12 +149,12 @@ export class Player {
       if (this.restTimer >= STAMINA_REGEN_DELAY) {
         // catching your breath is slower while moving
         const regen = STAMINA_REGEN * this.regenFactor * (moving ? 0.6 : 1);
-        this.stamina = Math.min(STAMINA_MAX, this.stamina + regen * dt);
+        this.stamina = Math.min(this.staminaMax, this.stamina + regen * dt);
       }
     }
 
     const base = this.sprinting ? SPRINT_SPEED : this.crouching ? CROUCH_SPEED : WALK_SPEED;
-    const maxSpeed = base * (this.sprinting ? 1 : this.legs) * (this.backwards ? 0.7 : 1);
+    const maxSpeed = base * (this.sprinting ? 1 : this.legs) * (this.backwards ? 0.7 : 1) * this.slowK * this.speedBonus;
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
     // forward = -Z rotated by yaw, right = +X rotated by yaw

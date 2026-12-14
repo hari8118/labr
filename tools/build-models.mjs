@@ -48,6 +48,17 @@ const CLIPS = {
   Walking_C: 'sneak',
   Blocking: 'blocking',
   Cheer: 'cheer',
+  // the new monsters: casting, shooting, leaping, dodging
+  Spellcast_Shoot: 'cast',
+  Spellcast_Summon: 'summon',
+  '1H_Ranged_Shoot': 'shoot',
+  '1H_Ranged_Aiming': 'aim',
+  '2H_Melee_Attack_Spin': 'spin',
+  Jump_Full_Short: 'leap',
+  Dodge_Backward: 'dodge',
+  Walking_B: 'walkB',
+  Running_B: 'runB',
+  Hit_B: 'hitB',
 };
 
 const io = new NodeIO();
@@ -192,9 +203,16 @@ await character(join(ADV, 'Characters/gltf/Rogue_Hooded.glb'), 'player.glb', [
 await character(join(SKL, 'Characters/gltf/Skeleton_Minion.glb'), 'skel_minion.glb');
 await character(join(SKL, 'Characters/gltf/Skeleton_Warrior.glb'), 'skel_warrior.glb');
 await character(join(SKL, 'Characters/gltf/Skeleton_Rogue.glb'), 'skel_rogue.glb');
+// Witch: the Mage with her hat and staff (no spellbooks or wand)
+await character(join(ADV, 'Characters/gltf/Mage.glb'), 'mage.glb', ['Spellbook', 'Spellbook_open', '1H_Wand']);
+// Rage Brute: the Barbarian with his two-handed axe only
+await character(join(ADV, 'Characters/gltf/Barbarian.glb'), 'barbarian.glb', ['1H_Axe_Offhand', 'Barbarian_Round_Shield', '1H_Axe', 'Mug']);
+// Mummy: the Rogue's body, wrapped in bandages by the game's shader
+await character(join(ADV, 'Characters/gltf/Rogue.glb'), 'rogue.glb', ['Knife_Offhand', '1H_Crossbow', '2H_Crossbow', 'Knife', 'Throwable', 'Rogue_Cape']);
 await props([
   [join(ADV, 'Assets/gltf/sword_1handed.gltf'), 'sword'],
   [join(ADV, 'Assets/gltf/smokebomb.gltf'), 'bomb'],
   [join(SKL, 'Assets/gltf/Skeleton_Blade.gltf'), 'skelBlade'],
   [join(SKL, 'Assets/gltf/Skeleton_Axe.gltf'), 'skelAxe'],
+  [join(SKL, 'Assets/gltf/Skeleton_Crossbow.gltf'), 'crossbow'],
 ]);

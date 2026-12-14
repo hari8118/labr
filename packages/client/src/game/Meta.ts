@@ -1,3 +1,4 @@
+import type { HeroState } from '@ld/shared';
 import { KITS, type Difficulty, type KitName } from '@ld/shared';
 import type { InventoryState } from './Inventory';
 
@@ -31,6 +32,8 @@ export interface RunSave {
   /** Tries left on this floor and later ones (Hard 3, Hardcore 0; -1 = unlimited). */
   retries: number;
   stats: RunStats;
+  /** Level, experience and perks (older saves have none: a fresh level 1). */
+  hero?: HeroState;
 }
 
 export interface RunStats {

@@ -75,13 +75,28 @@ import {
   type ItemKind,
   type Maze,
   type MonsterKind,
+  MONSTERS,
+  gainXp,
+  xpToNext,
+  heroStats,
+  killXp,
+  newHero,
+  perkChoices,
+  PERKS,
+  XP,
+  type HeroState,
+  type PerkId,
+  pickMob,
+  worldOf,
+  type WorldDef,
   type WeaponKind,
 } from '@ld/shared';
 import { PRESETS, lowerPreset, type Preset } from '../render/presets';
-import { createCatacombTextures, disposeTextures, type WorldTextures } from '../render/textures';
+import { createWorldTextures, disposeTextures, type WorldTextures } from '../render/textures';
 import { LightMask } from '../render/lightMask';
 import { AdaptiveResolution } from '../render/adaptiveRes';
 import { Particles } from '../render/Particles';
+import { Motes } from '../render/Motes';
 import { MazeView } from '../world/MazeView';
 import { HandTorch } from '../world/torch';
 import { ItemArt } from '../world/ItemArt';
@@ -95,7 +110,7 @@ import type { Ambience } from '../audio/Ambience';
 import { Minimap } from '../ui/Minimap';
 import type { Hud } from '../ui/Hud';
 import { saveSettings, settings, type PresetName } from '../settings';
-import { Monsters, type Monster } from './Monsters';
+import { Monsters, type HitInfo, type Monster, type MonsterSound } from './Monsters';
 import { WorldItems, type WorldItem } from './WorldItems';
 import { Inventory, type InventoryState } from './Inventory';
 import { ViewModel } from './ViewModel';
@@ -168,6 +183,7 @@ const NV_FOG = new THREE.Color(0x03140a);
 const DARK_FOG = new THREE.Color(FOG_COLOR);
 const HEMI_SKY = new THREE.Color(0x4c5564);
 const HEMI_NV = new THREE.Color(0x8aff9a);
+const WHITE = new THREE.Color(0xffffff);
 const TIPS_KEY = 'ld.tips';
 const TIER_UP: Record<ItemTier, ItemTier> = { common: 'uncommon', uncommon: 'rare', rare: 'rare' };
 
@@ -189,6 +205,13 @@ export class Game {
   preset: Preset;
   floor!: Floor;
   floorNo = 1;
+  /** Melee damage multiplier from your level (§8.4). */
+  dmgBonus = 1;
+  /** Your level, experience and perks (§8.4). */
+  hero: HeroState = newHero();
+  private heroK = heroStats(this.hero);
+  /** The perks offered in this Rest Chamber visit. */
+  private offered: PerkId[] = [];
   spec!: FloorSpec;
   /** 'title' (attract mode), 'play', 'pause', 'dead', 'transition'. */
   state: 'title' | 'play' | 'pause' | 'dead' | 'transition' = 'title';
@@ -200,6 +223,8 @@ export class Game {
   private particles: Particles;
   private view: MazeView | null = null;
   private tex: WorldTextures | null = null;
+  /** The world the textures were made for (they are remade when the next floor is another world). */
+  private texWorld = '';
   private minimap: Minimap | null = null;
   private monsters!: Monsters;
   private items!: WorldItems;
@@ -226,6 +251,17 @@ export class Game {
   private tmpV = new THREE.Vector3();
   private tmpV2 = new THREE.Vector2();
   private glowTex: THREE.Texture;
+  private hemiK = 1;
+  // ---- horror (§15): random scares when things are quiet ----
+  private horrorTimer = 50;
+  /** The torch gutters (almost goes out) for this many seconds. */
+  private gutter = 0;
+  private phantom: THREE.Object3D | null = null;
+  private phantomT = 0;
+  private phantomAt = -1;
+  private sconceColor = new THREE.Color(0xffe2cc);
+  /** Dust, snow, ash or sparks drifting in the air around you (§6). */
+  private motes!: Motes;
 
   // floor state
   private runesPlaced = 0;
@@ -335,6 +371,8 @@ export class Game {
     this.rig.fppFov = settings.fov;
 
     this.glowTex = createGlow();
+    this.motes = new Motes(this.glowTex);
+    this.scene.add(this.motes.points);
     this.vmTorch = new HandTorch(this.glowTex, { viewModel: true });
     this.tppTorch = new HandTorch(this.glowTex, { viewModel: false });
     this.particles = new Particles(this.glowTex);
@@ -382,8 +420,10 @@ export class Game {
     this.avatar = new PlayerAvatar(this.models, this.art, this.tppTorch);
     this.scene.add(this.avatar.root);
     this.monsters = new Monsters(this.models, {
-      attackPlayer: (m, dmg) => this.monsterHitsPlayer(m, dmg),
+      attackPlayer: (m, dmg, info) => this.monsterHitsPlayer(m, dmg, info),
       sound: (kind, m) => this.monsterSound(kind, m),
+      jumpscare: (m) => this.jumpscare(m),
+      burst: (x, y, z, n, color) => this.particles.emit(x, y, z, n, color, { speed: 2.2, life: 0.7, gravity: -0.3 }),
       died: (m) => this.monsterDied(m),
       wardenDown: (m, killed) => this.wardenDown(m, killed),
     });
@@ -403,7 +443,8 @@ export class Game {
     this.preset = PRESETS[name];
     const p = this.preset;
     if (this.tex) disposeTextures(this.tex);
-    this.tex = createCatacombTextures(p.textureSize, p.normalMaps, p.anisotropy);
+    this.tex = createWorldTextures(this.world.id, p.textureSize, p.normalMaps, p.anisotropy);
+    this.texWorld = this.world.id;
     (this.scene.fog as THREE.Fog).far = p.viewDistance;
     this.camera.far = p.viewDistance + 8;
     this.camera.updateProjectionMatrix();
@@ -460,8 +501,10 @@ export class Game {
     this.retries = Number.isFinite(retries) ? retries : -1;
     this.stats = { kills: 0, shifts: 0, seconds: 0, chests: 0, traps: 0 };
     this.selectedThrow = null;
+    this.hero = newHero();
+    this.applyHero();
     this.player.health = this.player.maxHealth;
-    this.player.stamina = 100;
+    this.player.stamina = this.player.staminaMax;
     this.player.crouching = false;
     this.startFloor(settings.mazeSize === 'stress' ? 6 : 1);
   }
@@ -475,8 +518,10 @@ export class Game {
     this.retries = r.retries;
     this.stats = { ...r.stats };
     this.inv.load(r.inv);
-    this.player.health = r.health;
-    this.player.stamina = 100;
+    this.hero = r.hero ? { ...r.hero, perks: { ...r.hero.perks } } : newHero();
+    this.applyHero();
+    this.player.health = Math.min(r.health, this.player.maxHealth);
+    this.player.stamina = this.player.staminaMax;
     this.player.crouching = false;
     this.startFloor(r.floor);
     return true;
@@ -513,6 +558,8 @@ export class Game {
     this.swing = null;
     this.attackCooldown = 0;
     this.heals = [];
+    if (this.phantom) this.phantom.visible = false;
+    this.phantomAt = -1;
     this.campTimer = 0;
     this.compassT = 0;
     this.opening = null;
@@ -567,7 +614,58 @@ export class Game {
       health: this.player.health,
       retries: this.retries,
       stats: { ...this.stats },
+      hero: { ...this.hero, perks: { ...this.hero.perks } },
     });
+  }
+
+  // ---------- levels and perks (§8.4) ----------
+
+  /** Apply level and perks to the player's numbers. */
+  applyHero(): void {
+    const k = heroStats(this.hero);
+    this.heroK = k;
+    const p = this.player;
+    const gain = k.maxHealth - p.maxHealth;
+    p.maxHealth = k.maxHealth;
+    // a level-up or a Tough perk adds the new health on top
+    p.health = Math.min(p.maxHealth, p.health + Math.max(0, gain));
+    p.staminaMax = k.maxStamina;
+    p.stamina = Math.min(p.stamina, p.staminaMax);
+    p.speedBonus = k.speed;
+    this.dmgBonus = k.damage;
+  }
+
+  /** Experience for something you did; a level-up is announced and makes you stronger at once. */
+  private xp(amount: number, why?: string): void {
+    if (amount <= 0) return;
+    const ups = gainXp(this.hero, amount);
+    if (why) this.ui.hud.xpPop(`+${amount} XP · ${why}`);
+    if (!ups) return;
+    this.applyHero();
+    this.player.heal(25);
+    this.player.stamina = this.player.staminaMax;
+    this.audio.levelUp();
+    this.particles.emit(this.player.x, 1, this.player.z, 40, 0xffd36b, { speed: 2.5, up: 2, life: 1.2, gravity: -1 });
+    this.ui.hud.showBanner(`LEVEL ${this.hero.level}`, 'Stronger, tougher, more breath. Spend your perk point in the Rest Chamber.', 3.5);
+    vibrate([40, 40, 80]);
+  }
+
+  /** Three perks to choose from in this Rest Chamber visit (empty with no points to spend). */
+  perkOffer(): PerkId[] {
+    if (this.hero.points <= 0) return [];
+    if (!this.offered.length) this.offered = perkChoices(this.hero, () => this.rng.next());
+    return this.offered;
+  }
+
+  takePerk(id: PerkId): boolean {
+    if (this.hero.points <= 0 || !this.offered.includes(id)) return false;
+    if ((this.hero.perks[id] ?? 0) >= PERKS[id].max) return false;
+    this.hero.perks[id] = (this.hero.perks[id] ?? 0) + 1;
+    this.hero.points--;
+    this.offered = [];
+    this.applyHero();
+    this.saveRun();
+    return true;
   }
 
   /**
@@ -587,7 +685,7 @@ export class Game {
     const m = this.floor.maze;
     const cell = this.floor.spawn.y * m.w + this.floor.spawn.x;
     const temp = new THREE.Group();
-    const stand: Monster[] = (['crawler', 'stalker', 'knight', 'warden'] as MonsterKind[]).map((k) => this.monsters.spawn(k, cell, m));
+    const stand: Monster[] = (Object.keys(MONSTERS) as MonsterKind[]).map((k) => this.monsters.spawn(k, cell, m, { size: 1 }));
     const items = (Object.keys(ITEMS) as ItemKind[]).map((k) => this.art.mesh(k));
     items.forEach((o) => temp.add(o));
     const vmItems = (['bat', 'sword', 'firestick', 'grenade', 'shield'] as ItemKind[]).map((k) => this.art.mesh(k, true));
@@ -618,12 +716,26 @@ export class Game {
   }
 
   private buildWorld(): void {
+    const world = this.world;
+    if (this.texWorld !== world.id) {
+      const p = this.preset;
+      if (this.tex) disposeTextures(this.tex);
+      this.tex = createWorldTextures(world.id, p.textureSize, p.normalMaps, p.anisotropy);
+      this.texWorld = world.id;
+    }
+    // the world's own dark, ambient light and flame colour (§6)
+    DARK_FOG.setHex(world.fog);
+    HEMI_SKY.setHex(world.ambient);
+    this.hemiK = world.ambientK;
+    this.sconceColor.setHex(world.flame).lerp(WHITE, 0.5);
+    this.audio.setWorld(world.id);
+    this.motes.setWorld(world);
     this.view?.dispose();
     this.altar?.dispose();
     this.exit?.dispose();
     this.exit = null;
     this.mask.setMaze(this.floor.maze);
-    this.view = new MazeView(this.floor, this.preset, this.tex!, this.mask);
+    this.view = new MazeView(this.floor, this.preset, this.tex!, this.mask, world);
     this.scene.add(this.view.group);
     this.minimap = new Minimap(this.ui.minimap, this.floor);
     this.marks.clear();
@@ -648,7 +760,7 @@ export class Game {
     this.monsters.clear();
     for (const v of f.vaults) this.items.addAtCell('rune', v.y * m.w + v.x, m, true);
     const taken = new Set<number>();
-    const roll = { rare: DIFFICULTY[this.difficulty].rare };
+    const roll = { rare: DIFFICULTY[this.difficulty].rare, boost: this.world.items };
     for (const it of placeItems(f, seed ^ 0x1735, this.spec.items, taken, roll)) this.items.addAtCell(it.kind, it.cell, m);
     // Cache Nook chests and the floor's Lore Stone (§4.3)
     this.chests.build(placeChests(f, seed ^ 0xc4e57, this.floorNo, taken), m);
@@ -659,7 +771,7 @@ export class Game {
     this.traps.build(placeTraps(m, seed ^ 0x7a9, trapCount(this.floorNo), this.floorNo, nearCells(m, start, 3)), m);
 
     // one Rune Vault has an elite guard (§4.3)
-    const guardKind: MonsterKind = this.floorNo <= 1 ? 'crawler' : this.floorNo <= 3 ? 'stalker' : 'knight';
+    const guardKind: MonsterKind = this.world.guard;
     const v = this.rng.pick(f.vaults);
     const vc = v.y * m.w + v.x;
     const out = DIRS.find((d) => !hasWall(m, v.x, v.y, d)) ?? N;
@@ -670,8 +782,32 @@ export class Game {
     const fromSpawn = bfs(m, [f.spawn.y * m.w + f.spawn.x]);
     for (let i = 1; i < this.spec.startMobs; i++) {
       const cell = this.pickSpawnCell(fromSpawn, 8);
-      if (cell >= 0) this.monsters.spawn(this.floorNo >= 2 && this.rng.next() < 0.35 ? 'stalker' : 'crawler', cell, m);
+      if (cell >= 0) this.spawnMob(pickMob(this.floorNo, this.rng.next()), cell, m, false);
     }
+    // the first floor shows off a spider on the ceiling and a rabbit pack early on
+    if (this.floorNo === 1) {
+      const a = this.pickSpawnCell(fromSpawn, 5);
+      if (a >= 0) this.spawnMob('spider', a, m, false);
+    }
+  }
+
+  /**
+   * One spawn of a kind (§11.4): rabbits come as a pack of 3–4, spiders often wait on the
+   * ceiling for you to walk under them.
+   */
+  private spawnMob(kind: MonsterKind, cell: number, maze: Maze, rise: boolean): void {
+    if (kind === 'rabbit') {
+      const pack = this.monsters.newPack();
+      const n = 3 + this.rng.int(2);
+      for (let i = 0; i < n; i++) {
+        const r = this.monsters.spawn('rabbit', cell, maze, { rise, pack, size: i === 0 && this.rng.next() < 0.3 ? 2 + this.rng.next() * 0.5 : undefined });
+        r.x += (this.rng.next() - 0.5) * 1.6;
+        r.z += (this.rng.next() - 0.5) * 1.6;
+      }
+      return;
+    }
+    const lurk = kind === 'spider' && this.rng.next() < 0.65;
+    this.monsters.spawn(kind, cell, maze, { rise: rise && !lurk, lurk });
   }
 
   /** A free cell at least minSteps away (along paths), not a sigil, room or vault, out of sight. */
@@ -790,6 +926,7 @@ export class Game {
       this.updateSurvival(dt);
       this.updateDowned(dt);
       this.updateCampers(dt);
+      this.updateHorror(dt);
       this.updateItemsInUse(dt);
       this.updateTips();
     }
@@ -821,7 +958,7 @@ export class Game {
     this.tppTorch.update(this.time);
     const torchOn = this.inv.torchLit;
     // the torch is put away while the shield is raised or the goggles are on
-    const torchInHand = !this.inv.shield && !this.inv.goggles;
+    const torchInHand = !this.inv.shield && !this.inv.goggles && this.inv.torchUp;
     this.vmTorch.group.visible = this.tppTorch.group.visible = torchInHand;
     this.vm.setShield(!!this.inv.shield);
     this.avatar.setShield(!!this.inv.shield);
@@ -845,9 +982,95 @@ export class Game {
     if (this.flash > 0) {
       this.flash = Math.max(0, this.flash - dt * 4);
     }
-    this.hemi.intensity = 0.35 + this.nv * 1.5 + this.flash * 2.5;
+    this.hemi.intensity = 0.35 * this.hemiK + this.nv * 1.5 + this.flash * 2.5;
+    this.motes.update(simDt, this.camera.position);
     this.audio.update(dt);
     this.updateHud(dt);
+  }
+
+  /** 1 normally; low and shaky while the torch gutters (a horror beat). */
+  private gutterK(): number {
+    if (this.gutter <= 0) return 1;
+    return 0.15 + 0.5 * Math.abs(Math.sin(this.time * 23) * Math.sin(this.time * 7.3));
+  }
+
+  /**
+   * Horror beats (§15) when nothing is hunting you: the torch gutters and a tall figure stands
+   * at the end of the corridor, then is gone; steps behind you; knocks inside the wall; whispers.
+   * Harmless, never during a Shift, at most one every 45–100 s.
+   */
+  private updateHorror(dt: number): void {
+    const p = this.player;
+    // tension: monsters hunting nearby, darkness, the Shift warning
+    let hunting = 0;
+    for (const m of this.monsters.list) if (m.alive && (m.state === 'chase' || m.state === 'aim') && Math.hypot(m.x - p.x, m.z - p.z) < 16) hunting++;
+    const tension = Math.min(1, hunting * 0.3 + (this.inv.torchLit || this.inv.weapon === 'firestick' ? 0 : 0.3) + (this.alertLevel > 0 ? 0.25 : 0));
+    this.audio.tension += (tension - this.audio.tension) * Math.min(1, dt * 0.8);
+    if (this.gutter > 0) this.gutter -= dt;
+    if (this.phantom) {
+      this.phantomT += dt;
+      if (this.phantomAt >= 0 && this.phantomT >= this.phantomAt) {
+        this.phantom.visible = true;
+        this.phantomAt = -1;
+      }
+      if (this.phantom.visible) {
+        // it vanishes when you look at it too long, or come closer
+        const d = Math.hypot(this.phantom.position.x - p.x, this.phantom.position.z - p.z);
+        if (this.phantomT > 1.25 || d < 4) {
+          this.phantom.visible = false;
+          this.particles.emit(this.phantom.position.x, 1.2, this.phantom.position.z, 18, 0x101010, { speed: 1.2, life: 0.8, gravity: 0.2 });
+          this.phantomT = 99;
+        }
+      }
+    }
+    if (this.state !== 'play' || this.shiftPhase !== 'calm' || this.downed > 0 || hunting > 0) return;
+    this.horrorTimer -= dt;
+    if (this.horrorTimer > 0) return;
+    this.horrorTimer = 45 + this.rng.next() * 55;
+    const r = this.rng.next();
+    if (r < 0.4 && this.showPhantom()) return;
+    if (r < 0.65) {
+      this.audio.fakeSteps(this.rng.next() < 0.5 ? -0.35 : 0.35);
+      this.audio.whisper(0, 0.3);
+      this.tip('behind', 'Did you hear that? Not everything in the dark is real… not everything is fake, either.');
+    } else if (r < 0.82) {
+      this.audio.knocks(this.rng.next() * 1.4 - 0.7);
+      this.particles.emit(p.x + Math.sin(p.yaw) * 1.5, WALL_H - 0.2, p.z + Math.cos(p.yaw) * 1.5, 20, 0x8a8478, { speed: 0.3, life: 1.6, gravity: -2 });
+    } else {
+      this.gutter = 2.2;
+      this.audio.whisper(this.rng.next() * 1.6 - 0.8, 0.35);
+    }
+  }
+
+  /** The torch gutters, and a tall dark figure stands at the far end of the corridor. */
+  private showPhantom(): boolean {
+    const p = this.player;
+    const dx = -Math.sin(p.yaw);
+    const dz = -Math.cos(p.yaw);
+    const free = raycastWalls(this.maze, p.x, p.z, dx, dz, 14);
+    if (free < 7) return false;
+    if (!this.phantom) {
+      const model = this.models.character('skel_rogue', 0xffffff);
+      model.scale.multiplyScalar(1.9);
+      this.models.tint(model, 0x050505);
+      this.phantom = new THREE.Group();
+      this.phantom.add(model);
+      this.scene.add(this.phantom);
+    }
+    const d = Math.min(free - 0.8, 10);
+    this.phantom.position.set(p.x + dx * d, 0, p.z + dz * d);
+    this.phantom.rotation.y = p.yaw;
+    this.phantom.visible = false;
+    this.phantomT = 0;
+    this.phantomAt = 0.6;
+    this.gutter = 2;
+    window.setTimeout(() => this.audio.whisper(0, 0.45), 600);
+    return true;
+  }
+
+  /** This floor's world (§6): its look, its light and its monsters. */
+  get world(): WorldDef {
+    return worldOf(this.floorNo);
   }
 
   private get alertLevel(): number {
@@ -917,7 +1140,8 @@ export class Game {
       const dx = p.x - m.x;
       const dz = p.z - m.z;
       const d = Math.hypot(dx, dz);
-      const r = m.def.radius + PLAYER_RADIUS;
+      if (m.state === 'lurk' || m.state === 'drop') continue;
+      const r = m.radius + PLAYER_RADIUS;
       if (d < r && d > 1e-4) {
         const push = r - d;
         p.x += (dx / d) * push * 0.5;
@@ -1077,6 +1301,9 @@ export class Game {
     this.floor.maze = to;
     this.shiftIndex++;
     this.view!.endShift(to);
+    // the labyrinth relights its sconces when the walls settle
+    this.view!.relightSconces();
+    this.lastPlayerCell = -1;
     this.mask.setMaze(to);
     this.shiftUnion = this.shiftTo = null;
     this.shiftPhase = 'calm';
@@ -1101,22 +1328,26 @@ export class Game {
     const here = this.player.cellY * to.w + this.player.cellX;
     this.traps.build(placeTraps(to, this.rng.int(1 << 30), trapCount(this.floorNo), this.floorNo, nearCells(to, here, 2)), to);
     this.meta.bump('shiftsSurvived');
+    if (this.player.alive) this.xp(XP.shift, 'survived the Shift');
     // the Warden wakes from the 2nd Shift on Floors 3–5 (§11.3)
     if (!this.wardenSpawned && this.floorNo >= WARDEN.fromFloor && this.floorNo < WARDEN.finalFloor && this.shiftIndex >= WARDEN.fromShift) {
       const cell = this.pickSpawnCell(this.playerDist, 10);
       if (cell >= 0) this.spawnWarden(cell, false);
     }
 
-    // shift-spawn: Bone Knights step out of the walls (§11.4)
+    // shift-spawn: the world's heavy hitters step out of the walls (§11.4)
     const knights = this.floorNo <= 2 ? 1 : this.floorNo <= 4 ? 2 : 3;
     for (let i = 0; i < knights && this.monsters.aliveCount < this.spec.mobCap + 2; i++) {
       const cell = this.pickSpawnCell(this.playerDist, 4);
-      if (cell >= 0) this.monsters.spawn('knight', cell, to, { rise: true });
+      if (cell >= 0) this.monsters.spawn(this.world.shiftMob, cell, to, { rise: true });
     }
+    // and something new crawls out of the dark
+    const extra = this.pickSpawnCell(this.playerDist, 6);
+    if (extra >= 0 && this.monsters.aliveCount < this.spec.mobCap + 2) this.spawnMob(pickMob(this.floorNo, this.rng.next()), extra, to, true);
     // the labyrinth gives: a few new items (§9.7)
     if (this.items.list.length < this.spec.items + 6) {
       const taken = this.items.occupiedCells(to.w);
-      for (const it of scatterItems(to, this.rng, 4 + this.rng.int(3), taken)) this.items.addAtCell(it.kind, it.cell, to);
+      for (const it of scatterItems(to, this.rng, 4 + this.rng.int(3), taken, undefined, { boost: this.world.items })) this.items.addAtCell(it.kind, it.cell, to);
     }
     if (this.runesPlaced >= 3) this.openExit();
     else this.ui.hud.showBanner('THE LABYRINTH HAS SHIFTED', 'Your map is gone. New paths, new dangers.', 3);
@@ -1172,8 +1403,7 @@ export class Game {
     if (this.monsters.aliveCount >= this.spec.mobCap || this.shiftPhase === 'moving') return;
     const cell = this.pickSpawnCell(this.playerDist, 6);
     if (cell < 0) return;
-    const stalker = (this.shiftIndex > 0 || this.floorNo > 1) && this.rng.next() < 0.3;
-    this.monsters.spawn(stalker ? 'stalker' : 'crawler', cell, this.floor.maze, { rise: true });
+    this.spawnMob(pickMob(this.floorNo, this.rng.next()), cell, this.floor.maze, true);
   }
 
   // ---------- the Warden (§11.3) ----------
@@ -1376,18 +1606,19 @@ export class Game {
     const targets = this.monsters.list
       .filter((m) => m.alive)
       .map((m) => ({ m, d: Math.hypot(m.x - p.x, m.z - p.z) }))
-      .filter(({ m, d }) => d <= w.reach + m.def.radius && (d < 0.8 || Math.abs(angleTo(p, m.x, m.z)) <= half))
+      .filter(({ m }) => m.state !== 'lurk')
+      .filter(({ m, d }) => d <= w.reach + m.radius && (d < 0.8 || Math.abs(angleTo(p, m.x, m.z)) <= half))
       .filter(({ m, d }) => raycastWalls(this.maze, p.x, p.z, (m.x - p.x) / d, (m.z - p.z) / d, d) >= d - 0.3)
       .sort((a, b) => a.d - b.d)
       .slice(0, w.maxTargets);
     if (!targets.length) return;
     let killed = false;
-    const dmg = meleeDamage(kind, { heavy, weak });
+    const dmg = meleeDamage(kind, { heavy, weak }) * this.dmgBonus;
     for (const { m } of targets) {
       killed = this.monsters.damage(m, dmg, w.type, p.x, p.z, swingKnockback(kind, heavy)) || killed;
       if (w.burn && m.alive) this.monsters.ignite(m, w.burn.dps, w.burn.seconds);
       const color = kind === 'firestick' ? 0xff7a2a : 0xd8d0c0;
-      this.particles.emit(m.x, 1.2 * m.def.scale, m.z, heavy ? 18 : 10, color, { speed: heavy ? 3.5 : 2.5, life: 0.5 });
+      this.particles.emit(m.x, m.height * 0.6, m.z, heavy ? 18 : 10, color, { speed: heavy ? 3.5 : 2.5, life: 0.5 });
       this.audio.hit(this.pan(m.x, m.z), heavy || kind === 'bat' || kind === 'sword');
     }
     this.hitStop = heavy ? 0.09 : 0.05;
@@ -1400,8 +1631,37 @@ export class Game {
     if (killed) vibrate(60);
   }
 
-  private monsterHitsPlayer(m: Monster, dmg: number): void {
-    this.hurtPlayer(dmg * DIFFICULTY[this.difficulty].monsterDamage, m);
+  private monsterHitsPlayer(m: Monster, dmg: number, info?: HitInfo): void {
+    const p = this.player;
+    // a raised shield stops bolts, webs and curses from the front
+    if (info?.projectile && this.inv.shield && info.from && Math.abs(angleTo(p, info.from.x, info.from.z)) < Math.PI / 3) {
+      this.hurtPlayer(dmg * 0.3 * DIFFICULTY[this.difficulty].monsterDamage, info.from);
+      this.ui.toast('Blocked by your shield');
+      return;
+    }
+    const before = p.health;
+    this.hurtPlayer(dmg * DIFFICULTY[this.difficulty].monsterDamage, info?.from ?? m);
+    if (p.health >= before || !p.alive) return;
+    if (info?.slow) {
+      p.slow(info.slow.k, info.slow.seconds);
+      this.ui.toast(info.projectile === 'web' ? 'Webbed! You can barely move' : `The ${m.def.name.toLowerCase()} holds you!`);
+    }
+    if (info?.drain) {
+      p.stamina = Math.max(0, p.stamina - info.drain);
+      this.ui.hud.flashColor('#7a3aff', 0.35);
+      this.tip('curse', "The witch's curse drains your stamina. Rush her while she casts; she vanishes when you get close.");
+    }
+    if (info?.projectile === 'bolt') this.tip('archer', 'Archers show a red line before they shoot: step out of it, or raise a shield.');
+  }
+
+  /** Something leapt at you from the dark: a stinger, a flash, a shake (§15 horror). */
+  private jumpscare(m: Monster): void {
+    if (this.state !== 'play') return;
+    this.audio.stinger();
+    this.ui.hud.flashColor('#ffffff', 0.25);
+    this.shake = Math.max(this.shake, 0.9);
+    vibrate([60, 40, 160]);
+    if (m.kind === 'spider') this.tip('spider', 'Cave spiders hide on the ceiling. Fire scares them, and they break easily.');
   }
 
   private hurtPlayer(amount: number, from: Monster | { x: number; z: number } | null, crush = false): void {
@@ -1425,6 +1685,7 @@ export class Game {
         }
       }
     }
+    if (!crush) amount *= this.heroK.taken;
     p.health -= amount;
     this.ui.hud.damage(amount, from ? angleTo(p, from.x, from.z) : null);
     this.audio.hurt();
@@ -1507,7 +1768,7 @@ export class Game {
       this.downed = 0;
       p.health = PHOENIX.health;
       p.invulnerable = PHOENIX.invulnerable;
-      p.stamina = 100;
+      p.stamina = p.staminaMax;
       p.exhausted = false;
       this.avatar.revive();
       this.avatar.setWeapon(this.inv.weapon);
@@ -1534,6 +1795,7 @@ export class Game {
   private monsterDied(m: Monster): void {
     this.stats.kills++;
     this.meta.records.kills++;
+    this.xp(killXp(m.kind, m.size, m.elite), m.title);
     if (m.kind === 'warden') return;
     if (m.elite) {
       // the guard of a Rune Vault always drops something good (§4.3)
@@ -1541,7 +1803,7 @@ export class Game {
       return;
     }
     // the rest sometimes drop something useful
-    if (this.rng.next() < 0.22) this.items.add(this.rng.pick(DROP_LOOT), m.x, m.z);
+    if (this.rng.next() < 0.22 * this.heroK.drops) this.items.add(this.rng.pick(DROP_LOOT), m.x, m.z);
   }
 
   /** During the warning, a player waiting on a sigil draws the monsters in (§5.4). */
@@ -1563,7 +1825,7 @@ export class Game {
     return Math.max(-1, Math.min(1, angleTo(this.player, x, z) / -1.2));
   }
 
-  private monsterSound(kind: 'growl' | 'rattle' | 'swing' | 'collapse' | 'roar', m: Monster): void {
+  private monsterSound(kind: MonsterSound, m: Monster): void {
     const d = Math.hypot(m.x - this.player.x, m.z - this.player.z);
     const steps = this.playerDist[m.cellY * this.floor.maze.w + m.cellX];
     // sound travels along corridors: use the path distance when it is longer
@@ -1574,9 +1836,23 @@ export class Game {
       this.audio.growl(pan, Math.max(0.6, vol) * 1.8);
       this.shake = Math.max(this.shake, 0.5 * vol);
       vibrate(120);
-    } else if (kind === 'growl') this.audio.growl(pan, vol * (m.kind === 'knight' || m.kind === 'warden' ? 1.3 : 1));
-    else if (kind === 'rattle') this.audio.rattle(pan, vol * 0.7, 2);
-    else if (kind === 'swing') this.audio.swing(m.kind === 'knight');
+    } else if (kind === 'growl') this.audio.growl(pan, vol * (m.kind === 'knight' || m.kind === 'warden' || m.size >= 1.7 ? 1.3 : 1));
+    else if (kind === 'rattle') {
+      if (m.def.model === 'spider') this.audio.hiss(pan, vol * 0.25);
+      else if (m.def.model.startsWith('skel')) this.audio.rattle(pan, vol * 0.7, 2);
+      else this.audio.footstep(false, true);
+    } else if (kind === 'swing') this.audio.swing(m.kind === 'knight' || m.kind === 'brute' || m.size >= 1.7);
+    else if (kind === 'hiss') this.audio.hiss(pan, vol);
+    else if (kind === 'cackle') this.audio.cackle(pan, vol);
+    else if (kind === 'moan') this.audio.moan(pan, vol);
+    else if (kind === 'twang') this.audio.twang(pan, Math.max(vol, 0.3));
+    else if (kind === 'squeal') this.audio.squeal(pan, vol);
+    else if (kind === 'cast') this.audio.cast(pan, vol);
+    else if (kind === 'blink') this.audio.whoosh(pan, vol);
+    else if (kind === 'thud') {
+      this.audio.thud(pan, vol * Math.min(1.5, m.size));
+      if (m.size >= 1.7 && vol > 0.4) this.shake = Math.max(this.shake, 0.15 * vol);
+    } else if (kind === 'pant') this.audio.pant(pan, vol);
     else {
       this.audio.rattle(pan, vol, 8);
       this.particles.emit(m.x, 0.8, m.z, 14, 0xc8c0b0, { speed: 2, life: 0.7 });
@@ -1846,7 +2122,7 @@ export class Game {
       f.glow.scale.setScalar(((flare ? 1.6 : 2.2) + Math.sin(this.time * (flare ? 21 : 13) + f.x) * 0.25) * fade);
       if (!flare) {
         for (const m of this.monsters.list) {
-          if (m.alive && Math.hypot(m.x - f.x, m.z - f.z) < FIRE_STICK.pool.radius + m.def.radius) this.monsters.ignite(m, burn.dps, burn.seconds);
+          if (m.alive && Math.hypot(m.x - f.x, m.z - f.z) < FIRE_STICK.pool.radius + m.radius) this.monsters.ignite(m, burn.dps, burn.seconds);
         }
       }
       if (f.t <= 0) this.removePool(f);
@@ -1941,6 +2217,11 @@ export class Game {
     } else if (this.altar && Math.hypot(p.x - this.altar.x, p.z - this.altar.z) < 2.7 && this.inv.runes > 0) {
       label = `Place rune${this.inv.runes > 1 ? 's' : ''} ◆`;
       this.interaction = () => this.placeRunes();
+    } else if (this.nearSconce() >= 0 && (this.inv.torch < TORCH_BURN * 0.6 || (this.inv.spareTorches < 1 && this.inv.hasRoom('torch')))) {
+      const i = this.nearSconce();
+      label = this.inv.torch < TORCH_BURN * 0.6 ? 'Take torch from wall' : 'Take spare torch';
+      this.interaction = () => this.takeSconce(i);
+      this.tip('sconce', 'Wall sconces hold torches. Take one when yours runs low; the wall relights after the next Shift.');
     } else if (this.opening) {
       label = `Opening… ${Math.round((this.opening.progress / CHEST.openSeconds) * 100)}%`;
       this.interaction = () => (this.opening = null);
@@ -1960,7 +2241,7 @@ export class Game {
         } else if (def.slot === 'weapon') {
           if (this.inv.weapon === 'fists') this.pickUp(it);
           else {
-            label = `Swap: ${def.name}`;
+            label = this.inv.hasRoom(it.kind) ? `Take ${def.name}` : `Swap: ${def.name}`;
             this.interaction = () => this.pickUp(it);
           }
         } else if (this.inv.hasRoom(it.kind)) this.pickUp(it);
@@ -1973,9 +2254,35 @@ export class Game {
     this.ui.hud.action(label);
   }
 
+  /** A burning wall sconce within reach, or -1. */
+  private nearSconce(): number {
+    const p = this.player;
+    const sc = this.view?.sconces ?? [];
+    for (let i = 0; i < sc.length; i++) {
+      if (!this.view!.isSconceLit(i)) continue;
+      if (Math.hypot(sc[i].flame.x - p.x, sc[i].flame.z - p.z) < 1.9) return i;
+    }
+    return -1;
+  }
+
+  private takeSconce(i: number): void {
+    const view = this.view!;
+    if (this.inv.torch < TORCH_BURN * 0.6) {
+      this.inv.torch = TORCH_BURN;
+      this.inv.torchUp = true;
+      this.ui.toast('🕯 You take the torch from the wall: 6 minutes of light');
+    } else if (this.inv.addToPack('torch', 1)) this.ui.toast('🕯 Spare torch taken from the wall');
+    else return;
+    view.setSconceDark(i, true);
+    this.lastPlayerCell = -1;
+    const f = view.sconces[i].flame;
+    this.particles.emit(f.x, f.y, f.z, 12, 0xffb060, { speed: 1.2, life: 0.5 });
+    this.avatar.oneShot('interact', 0.5);
+    this.audio.pickup();
+  }
+
   /** Why an instant item is left lying (null = take it now). */
   private instantBlocked(kind: ItemKind): string | null {
-    if (kind === 'torch' && this.inv.torch >= TORCH_BURN * 0.9) return '🕯 Torch (yours is still fresh)';
     if (kind === 'satchel' && this.inv.satchel) return '🎒 You already have a satchel';
     if (kind === 'vest' && this.inv.armor >= 120) return '🧥 Your vest is still good';
     return null;
@@ -2009,6 +2316,7 @@ export class Game {
     c.opened = true;
     this.opening = null;
     this.stats.chests++;
+    this.xp(XP.chest, 'chest');
     this.meta.bump('chestsOpened');
     this.audio.pickup();
     // 2 items of Uncommon tier or better, set down in front of the chest
@@ -2029,10 +2337,6 @@ export class Game {
     const p = this.player;
     if (def.slot === 'instant') {
       switch (it.kind) {
-        case 'torch':
-          this.inv.torch = TORCH_BURN;
-          this.ui.toast('🕯 A fresh torch: 3 minutes of light');
-          break;
         case 'satchel':
           this.inv.addSatchel();
           this.ui.hud.showBanner('SATCHEL', 'Two more backpack slots for the rest of this run', 3);
@@ -2050,15 +2354,28 @@ export class Game {
         }
       }
     } else if (def.slot === 'weapon') {
-      const old = this.inv.equip(it.kind as WeaponKind, it.durability ?? WEAPONS[it.kind as WeaponKind].durability);
-      if (old) this.items.add(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability, touched: true });
-      this.ui.toast(`${def.icon} ${def.name} · ${def.hint}`);
-      this.ui.hud.flashSlot(-1);
+      const dur = it.durability ?? WEAPONS[it.kind as WeaponKind].durability;
+      if (this.inv.weapon !== 'fists' && this.inv.addToPack(it.kind, 1, dur)) {
+        // a second weapon goes into the backpack: tap it there to switch
+        this.ui.toast(`${def.name} stored in your backpack · tap it to switch weapons`);
+        this.ui.hud.flashSlot(this.inv.pack.findIndex((s) => s?.kind === it.kind));
+        this.tip('weapon-swap', 'Tap a weapon in your backpack to switch to it. Tap your weapon slot to put it away.');
+      } else {
+        const old = this.inv.equip(it.kind as WeaponKind, dur);
+        if (old) this.items.add(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability, touched: true });
+        this.ui.toast(`${def.icon} ${def.name} · ${def.hint}`);
+        this.ui.hud.flashSlot(-1);
+      }
     } else {
       if (!this.inv.addToPack(it.kind, it.count, it.charge)) return;
       this.ui.hud.flashSlot(this.inv.pack.findIndex((s) => s?.kind === it.kind));
+      if (it.kind === 'torch' && this.inv.torch <= 0) {
+        this.inv.lightSpare();
+        this.ui.toast('🕯 A torch! You light it at once');
+      }
       if (it.kind === 'rune') {
         this.audio.rune();
+        this.xp(XP.runeFound, 'Rune Stone');
         const total = this.inv.runes + this.runesPlaced;
         this.ui.hud.showBanner('RUNE STONE', `${total} of 3 found — bring ${total > 1 ? 'them' : 'it'} to the altar in the middle`, 3);
       } else this.ui.toast(`${def.icon} ${def.name} · ${def.hint}`);
@@ -2074,6 +2391,7 @@ export class Game {
     if (!n) return;
     this.runesPlaced = Math.min(3, this.runesPlaced + n);
     this.altar!.place(n);
+    this.xp(XP.runesPlaced * n, 'runes placed');
     this.audio.rune();
     this.avatar.oneShot('interact', 0.6);
     this.particles.emit(this.altar!.x, 1.4, this.altar!.z, 30, 0x6f9dff, { speed: 2, life: 1.2, gravity: -1 });
@@ -2099,7 +2417,25 @@ export class Game {
       this.ui.toast('You are down: only a Medkit or Herbs can help now');
       return;
     }
+    if (ITEMS[s.kind].slot === 'weapon') {
+      if (this.swing) return;
+      this.inv.equipFromPack(index);
+      this.ui.toast(`${WEAPONS[this.inv.weapon].name} in hand`);
+      this.ui.hud.flashSlot(-1);
+      this.audio.hit(0, false);
+      return;
+    }
     switch (s.kind) {
+      case 'torch':
+        if (this.inv.torch >= TORCH_BURN * 0.85 && this.inv.torchUp) {
+          this.ui.toast('Your torch is still burning well. The spare lights itself when it goes out.');
+          return;
+        }
+        this.inv.lightSpare();
+        this.particles.emit(p.x, 1.2, p.z, 10, 0xffb060, { speed: 1.5, life: 0.4 });
+        this.ui.toast('🕯 Fresh torch lit: 6 minutes of light');
+        this.audio.hit(0, false);
+        break;
       case 'medkit':
       case 'herbs': {
         const heal = HEALS[s.kind];
@@ -2116,7 +2452,8 @@ export class Game {
         }
         this.inv.takeOne(index);
         // healing works over time (§9.6): Medkit 60 over 2 s, Herbs 20 over 5 s
-        this.heals.push({ left: heal.amount, rate: heal.amount / heal.seconds });
+        const amount = heal.amount * this.heroK.heal;
+        this.heals.push({ left: amount, rate: amount / heal.seconds });
         this.avatar.oneShot('use', 0.6);
         this.audio.pickup();
         break;
@@ -2256,6 +2593,42 @@ export class Game {
     this.ui.toast(`Dropped ${ITEMS[s.kind].name}`);
   }
 
+  /** Tap the weapon slot: put the weapon away into the backpack (fists ready). */
+  stowWeapon(): void {
+    if (this.state !== 'play' || this.swing) return;
+    if (this.inv.weapon === 'fists') {
+      const i = this.inv.pack.findIndex((s) => !!s && ITEMS[s.kind].slot === 'weapon');
+      if (i >= 0) this.useSlot(i);
+      else this.ui.toast('Bare fists. Pick up a weapon to fight better.');
+      return;
+    }
+    const name = WEAPONS[this.inv.weapon].name;
+    if (this.inv.stowWeapon()) {
+      this.ui.toast(`${name} put in your backpack · tap it to take it out`);
+      this.audio.hit(0, false);
+    } else this.ui.toast('No room in your backpack. Hold a slot to drop something');
+  }
+
+  /** The off-hand slot: raise or lower the torch (lowered: darker, but monsters spot you from closer). */
+  toggleTorch(): void {
+    if (this.state !== 'play') return;
+    if (this.inv.torch <= 0) {
+      if (this.inv.lightSpare()) this.ui.toast('🕯 You light a spare torch');
+      else this.ui.toast('No torch. Take one from a burning wall sconce (stand close and tap the button)');
+      return;
+    }
+    if (this.inv.shield || this.inv.goggles) {
+      this.inv.shieldSlot = -1;
+      this.inv.gogglesSlot = -1;
+      this.inv.torchUp = true;
+      this.ui.toast('Torch back in hand');
+      return;
+    }
+    this.inv.torchUp = !this.inv.torchUp;
+    this.ui.toast(this.inv.torchUp ? '🕯 Torch raised' : 'Torch lowered: you see less, but monsters spot you from closer');
+    this.audio.tick(false);
+  }
+
   /** Crouch toggle (§8.1): slow, quiet, harder to spot. */
   toggleCrouch(): void {
     if (this.state !== 'play') return;
@@ -2278,7 +2651,7 @@ export class Game {
 
   private updateTips(): void {
     const p = this.player;
-    if (this.inv.torch > 0 && this.inv.torch < 40) this.tip('torch-low', 'Your torch is dying. Find a 🕯 Torch, use ✨ Flint, or carry a 🔥 Fire Stick for light.');
+    if (this.inv.torch > 0 && this.inv.torch < 40) this.tip('torch-low', 'Your torch is dying. Take a new one from a burning wall sconce, find a 🕯 spare, or use ✨ Flint.');
     if (p.tired) this.tip('tired', 'Low stamina slows you down. Stop sprinting for a moment to recover.');
     for (const t of this.traps.list) {
       if (t.seen && t.phase !== 'spent') {
@@ -2299,6 +2672,8 @@ export class Game {
     this.ui.hud.action(null);
     this.cancelInput();
     const done = this.floorNo;
+    this.xp(XP.floor + done * 20, 'floor cleared');
+    this.offered = [];
     this.meta.bump('floorsCleared');
     const fast = this.meta.records.fastestFloor;
     if (!fast || this.floorTime < fast) {
@@ -2332,7 +2707,7 @@ export class Game {
     this.saveRun();
     this.state = 'play';
     this.ui.setFade(false);
-    this.ui.hud.showBanner(`FLOOR ${next}`, next > WARDEN.finalFloor ? 'Endless: deeper, faster, more of the dead.' : 'The catacombs go deeper. More dead, fewer paths.', 4);
+    this.ui.hud.showBanner(this.world.name.toUpperCase(), `Floor ${next} · ${next > WARDEN.finalFloor ? 'Endless: deeper, faster, more of the dead.' : this.world.tagline}`, 4.5);
   }
 
   /**
@@ -2349,12 +2724,13 @@ export class Game {
     const kind = rollItem(this.rng, { minTier: TIER_UP[best], rare: 25, exclude: this.inv.satchel ? ['satchel'] : [] });
     const def = ITEMS[kind];
     if (def.slot === 'weapon') {
-      const old = this.inv.equip(kind as WeaponKind);
-      if (old) this.inv.addToPack(old.kind as ItemKind, 1);
+      if (!this.inv.addToPack(kind, 1)) {
+        const old = this.inv.equip(kind as WeaponKind);
+        if (old) this.inv.addToPack(old.kind as ItemKind, 1, old.durability);
+      }
     } else if (def.slot === 'instant') {
       if (kind === 'satchel') this.inv.addSatchel();
       else if (kind === 'vest') this.inv.wearVest();
-      else if (kind === 'torch') this.inv.torch = TORCH_BURN;
     } else this.inv.addToPack(kind, def.uses);
     this.checkpoint = this.inv.save();
     return kind;
@@ -2366,7 +2742,7 @@ export class Game {
     if (this.retries > 0) this.retries--;
     if (this.checkpoint) this.inv.load(this.checkpoint);
     this.player.health = this.player.maxHealth;
-    this.player.stamina = 100;
+    this.player.stamina = this.player.staminaMax;
     this.player.crouching = false;
     this.startFloor(this.floorNo);
     this.state = 'play';
@@ -2388,9 +2764,14 @@ export class Game {
     // the torch burns down (§9.4)
     if (this.inv.torch > 0) {
       const before = this.inv.torch;
-      this.inv.torch = Math.max(0, this.inv.torch - dt);
-      if (before > 30 && this.inv.torch <= 30) this.ui.toast('Your torch is burning low…');
-      if (this.inv.torch === 0) this.ui.toast('Your torch went out! Find another one.');
+      this.inv.torch = Math.max(0, this.inv.torch - dt / this.heroK.torch);
+      if (before > 30 && this.inv.torch <= 30) this.ui.toast(this.inv.spareTorches ? 'Your torch is burning low… (a spare is ready)' : 'Your torch is burning low… take one from a wall sconce');
+      if (this.inv.torch === 0) {
+        if (this.inv.lightSpare()) {
+          this.ui.toast('🕯 You light a spare torch');
+          this.audio.hit(0, false);
+        } else this.ui.toast('Your torch went out! Take one from a burning wall sconce, or find a 🕯 spare.');
+      }
     }
     this.audio.breathing = p.exhausted ? 2 : p.tired ? 1 : 0;
     this.audio.danger = p.health < 35 ? 1 - p.health / 35 : 0;
@@ -2404,7 +2785,7 @@ export class Game {
 
   private makeNoise(radius: number): void {
     const m = this.maze;
-    const r = radius + (this.inv.runes > 0 ? PLAYER.noiseRunes : 0);
+    const r = (radius + (this.inv.runes > 0 ? PLAYER.noiseRunes : 0)) * this.heroK.noise;
     this.monsters.hear(this.playerDist, r, this.player.cellY * m.w + this.player.cellX, m);
   }
 
@@ -2435,7 +2816,8 @@ export class Game {
   private updateHud(dt: number): void {
     const hud = this.ui.hud;
     const p = this.player;
-    hud.vitals(p.health, p.maxHealth, p.stamina, p.tired, p.exhausted, this.inv.torchLit || this.inv.torch <= 0 ? this.inv.torch : -1);
+    hud.xp(this.hero.level, this.hero.xp / xpToNext(this.hero.level), this.hero.points);
+    hud.vitals(p.health, p.maxHealth, (p.stamina / p.staminaMax) * 100, p.tired, p.exhausted, this.inv.torchLit || this.inv.torch <= 0 ? this.inv.torch : -1);
     hud.armor(this.inv.armor);
     const w = this.warden;
     // the Warden's bar shows while it hunts you, or whenever it is close
@@ -2524,6 +2906,7 @@ export class Game {
     if (this.inv.weapon === 'firestick') v = VISION.firestick;
     else if (this.inv.torchLit) v = this.inv.torch >= 60 ? VISION.torch : VISION.embers + (VISION.torch - VISION.embers) * (this.inv.torch / 60);
     else if (this.inv.torch <= 0 && !this.inv.shield) v = VISION.dark + 0.5;
+    v += this.heroK.vision;
     // other lights nearby
     const p = this.player;
     for (let slot = 1; slot < this.lights.length; slot++) {
@@ -2576,7 +2959,7 @@ export class Game {
     // the torch is dark while put away (shield raised, goggles on) and dim when low on fuel
     const strength = !this.inv.torchLit ? 0 : fuel < 60 ? 0.55 + 0.45 * (fuel / 60) : 1;
     const flicker = 0.88 + Math.sin(this.time * 9.3) * 0.06 + Math.sin(this.time * 23.1) * 0.04 + (Math.random() - 0.5) * 0.04;
-    torch.intensity = 6.5 * flicker * strength;
+    torch.intensity = 6.5 * flicker * strength * this.gutterK();
     torch.distance = TORCH_RADIUS * (0.5 + 0.5 * strength);
     if (fuel <= 0 && !this.inv.shield && !this.inv.goggles) {
       // embers: a faint red glow
@@ -2598,7 +2981,7 @@ export class Game {
     if (poolSlot !== this.poolSlot) {
       if (this.poolSlot > 0) {
         this.lights[this.poolSlot].intensity = 0;
-        this.lights[this.poolSlot].color.setHex(0xffd9bc);
+        this.lights[this.poolSlot].color.copy(this.sconceColor);
         this.lightTarget[this.poolSlot] = 0;
       }
       this.poolSlot = poolSlot;
@@ -2622,7 +3005,7 @@ export class Game {
       const sconceSlots = this.lights.length - 1 - (this.poolSlot > 0 ? 1 : 0);
       const wanted = view.sconces
         .map((s, i) => ({ i, d: this.sconceDist[s.cell] }))
-        .filter((s) => s.d >= 0)
+        .filter((s) => s.d >= 0 && view.isSconceLit(s.i))
         .sort((a, b) => a.d - b.d)
         .slice(0, sconceSlots)
         .map((s) => s.i);
@@ -2636,6 +3019,7 @@ export class Game {
           this.slotSconce[free] = sc;
           const f = view.sconces[sc].flame;
           this.lights[free].position.copy(f);
+          this.lights[free].color.copy(this.sconceColor);
           this.lights[free].intensity = 0;
         }
       }

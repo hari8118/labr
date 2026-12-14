@@ -10,6 +10,8 @@ import { deviceInfo, guessPreset } from './render/presets';
 import { saveSettings, settings, type PresetName } from './settings';
 import { DIFFICULTY, ITEMS, KITS, LORE, type Difficulty, type KitName } from '@ld/shared';
 import type { RunStats } from './game/Meta';
+import { PERKS } from '@ld/shared';
+import { icon } from './ui/icons';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -27,9 +29,10 @@ function statRows(el: HTMLElement, rows: [string, string | number][]): void {
   }
 }
 
-const runRows = (s: RunStats): [string, string | number][] => [
+const runRows = (s: RunStats, level = 0): [string, string | number][] => [
+  ...(level ? ([['Hero level', level]] as [string, number][]) : []),
   ['Time in the labyrinth', fmtTime(s.seconds)],
-  ['Skeletons destroyed', s.kills],
+  ['Monsters destroyed', s.kills],
   ['Shifts survived', s.shifts],
   ['Chests opened', s.chests],
   ['Traps set off', s.traps],
@@ -85,6 +88,7 @@ function boot(): void {
     input.setScale(u);
   };
   applyScale();
+  document.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon!)));
   window.addEventListener('resize', applyScale);
   screen.orientation?.addEventListener?.('change', applyScale);
   const cameraButton = $('btn-camera');
@@ -185,7 +189,7 @@ function boot(): void {
     return `Walls move every ${fmtTime(300 * def.shift)} on Floor 1 · ${crush} · skeletons hit ×${def.monsterDamage} · items ×${def.items} · ${tries} · ${heal}`;
   };
   const kitText = (k: KitName) =>
-    'Torch + ' + KITS[k].items.map((i) => `${ITEMS[i.kind].icon} ${ITEMS[i.kind].name}${(i.count ?? 1) > 1 ? ` ×${i.count}` : ''}`).join(', ');
+    'Torch + ' + KITS[k].items.map((i) => `${ITEMS[i.kind].name}${(i.count ?? 1) > 1 ? ` ×${i.count}` : ''}`).join(', ');
   const buildNewRun = () => {
     if (!game.meta.kitUnlocked(pickKit)) pickKit = 'wanderer';
     const dl = $('diff-list');
@@ -207,7 +211,7 @@ function boot(): void {
       const b = document.createElement('button');
       const open = game.meta.kitUnlocked(k);
       b.innerHTML = `${KITS[k].name}<small></small>`;
-      b.querySelector('small')!.textContent = open ? KITS[k].items.map((i) => ITEMS[i.kind].icon).join(' ') : `🔒 ${KITS[k].unlockText}`;
+      b.querySelector('small')!.textContent = open ? KITS[k].items.map((i) => ITEMS[i.kind].name).join(', ') : `🔒 ${KITS[k].unlockText}`;
       b.disabled = !open;
       b.classList.toggle('sel', k === pickKit);
       b.onclick = () => {
@@ -294,7 +298,7 @@ function boot(): void {
     game.inv.pack.forEach((s, i) => {
       if (!s || s.kind === 'rune') return;
       const b = document.createElement('button');
-      b.textContent = `${ITEMS[s.kind].icon} ${ITEMS[s.kind].name}${s.count > 1 ? ` ×${s.count}` : ''}`;
+      b.innerHTML = `${icon(s.kind)} ${ITEMS[s.kind].name}${s.count > 1 ? ` ×${s.count}` : ''}`;
       b.classList.toggle('sel', shrinePick.includes(i));
       b.disabled = shrineUsed;
       b.onclick = () => {
@@ -305,6 +309,27 @@ function boot(): void {
     });
     if (!box.children.length) box.innerHTML = '<p class="small">Your backpack is empty.</p>';
     ($('shrine-offer') as HTMLButtonElement).disabled = shrineUsed || shrinePick.length !== 2;
+  };
+  const buildPerks = () => {
+    const h = game.hero;
+    const offer = game.perkOffer();
+    $('perk-box').classList.toggle('hidden', !offer.length);
+    $('perk-title').textContent = `Level ${h.level} · choose a perk${h.points > 1 ? ` (${h.points} points)` : ''}`;
+    const box = $('perk-list');
+    box.innerHTML = '';
+    for (const id of offer) {
+      const p = PERKS[id];
+      const rank = h.perks[id] ?? 0;
+      const b = document.createElement('button');
+      b.innerHTML = `${icon(p.icon)} <b>${p.name}</b>${rank ? ` <span class="small">(rank ${rank + 1}/${p.max})</span>` : ''}<small>${p.text}</small>`;
+      b.onclick = () => {
+        if (game.takePerk(id)) {
+          $('shrine-result').textContent = `${p.name}: ${p.text}.`;
+          buildPerks();
+        }
+      };
+      box.appendChild(b);
+    }
   };
   const showRest = (next: number) => {
     restNext = next;
@@ -320,6 +345,7 @@ function boot(): void {
       `Floor ${next - 1} cleared in ${fmtTime(game.floorSeconds)}. The stone is still here. Health ${hp} → ${after}. ` +
       `Next: Floor ${next}${next > 6 ? ' (Endless)' : ''}. Your run is saved here.`;
     buildShrine();
+    buildPerks();
     show('rest');
   };
   $('shrine-offer').onclick = () => {
@@ -327,7 +353,7 @@ function boot(): void {
     if (!got) return;
     shrineUsed = true;
     shrinePick = [];
-    $('shrine-result').textContent = `The shrine gives you: ${ITEMS[got].icon} ${ITEMS[got].name}`;
+    $('shrine-result').textContent = `The shrine gives you: ${ITEMS[got].name}`;
     buildShrine();
   };
   $('rest-go').onclick = () => {
@@ -340,7 +366,7 @@ function boot(): void {
   const showVictory = (stats: RunStats) => {
     input.enabled = false;
     input.reset();
-    statRows($('victory-stats'), runRows(stats));
+    statRows($('victory-stats'), runRows(stats, game.hero.level));
     show('victory');
   };
   $('v-menu').onclick = () => {
@@ -365,7 +391,7 @@ function boot(): void {
       ? `Your run ends on Floor ${info.floor} (${DIFFICULTY[info.difficulty].name}).`
       : `Try Floor ${info.floor} again with a new layout and the items you had when you entered it.` +
         (info.retries > 0 ? ` Retries left after this one: ${info.retries - 1}.` : '');
-    statRows($('dead-stats'), over ? runRows(info.stats) : []);
+    statRows($('dead-stats'), over ? runRows(info.stats, game.hero.level) : []);
     show('btn-retry', !over);
     show('dead');
   };
@@ -454,10 +480,7 @@ function boot(): void {
       e.stopPropagation();
       e.preventDefault();
       dropped = false;
-      if (el.dataset.slot === 'w') {
-        toast('Your weapon. Walk over another to swap it.');
-        return;
-      }
+      if (el.dataset.slot === 'w' || el.dataset.slot === 't') return;
       hold = window.setTimeout(() => {
         dropped = true;
         game.dropSlot(Number(el.dataset.slot));
@@ -466,7 +489,9 @@ function boot(): void {
     el.addEventListener('pointerup', (e) => {
       e.stopPropagation();
       clearTimeout(hold);
-      if (el.dataset.slot !== 'w' && !dropped) game.useSlot(Number(el.dataset.slot));
+      if (el.dataset.slot === 'w') game.stowWeapon();
+      else if (el.dataset.slot === 't') game.toggleTorch();
+      else if (!dropped) game.useSlot(Number(el.dataset.slot));
     });
     el.addEventListener('pointercancel', () => clearTimeout(hold));
   };

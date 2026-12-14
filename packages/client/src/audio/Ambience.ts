@@ -15,6 +15,13 @@ export class Ambience {
   breathing = 0;
   /** 0..1: how close to death (heartbeat). */
   danger = 0;
+  /** 0..1: how tense things are (monsters hunting you, darkness): swells the horror drone. */
+  tension = 0;
+  private droneGain: GainNode | null = null;
+  private droneFilter: BiquadFilterNode | null = null;
+  private eerieTimer = 20 + Math.random() * 20;
+  /** Colour of the place: changes the echo and the background noise per world. */
+  private airFilter: BiquadFilterNode | null = null;
 
   start(volume: number): void {
     if (this.ctx) {
@@ -46,6 +53,7 @@ export class Ambience {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = 180;
+    this.airFilter = lp;
     const airGain = ctx.createGain();
     airGain.gain.value = 0.35;
     air.connect(lp).connect(airGain).connect(this.master);
@@ -74,6 +82,44 @@ export class Ambience {
     this.rumbleGain.gain.value = 0;
     rum.connect(rlp).connect(this.rumbleGain).connect(this.master);
     rum.start();
+
+    // the horror drone: detuned low tones that beat against each other, swelling with tension
+    this.droneGain = ctx.createGain();
+    this.droneGain.gain.value = 0.03;
+    this.droneFilter = ctx.createBiquadFilter();
+    this.droneFilter.type = 'lowpass';
+    this.droneFilter.frequency.value = 220;
+    this.droneFilter.connect(this.droneGain).connect(this.master);
+    for (const [f, type] of [
+      [41.2, 'sawtooth'],
+      [43.7, 'sawtooth'],
+      [61.7, 'triangle'],
+      [87.3, 'sine'],
+    ] as [number, OscillatorType][]) {
+      const o = ctx.createOscillator();
+      o.type = type;
+      o.frequency.value = f;
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 0.05 + Math.random() * 0.1;
+      const lg = ctx.createGain();
+      lg.gain.value = f * 0.01;
+      lfo.connect(lg).connect(o.frequency);
+      o.connect(this.droneFilter);
+      o.start();
+      lfo.start();
+    }
+    this.setWorld(this.worldId);
+  }
+
+  /** Each world sounds a little different: a brighter hum in the energy fields, wind in the frost. */
+  private worldId = 'catacombs';
+
+  setWorld(id: string): void {
+    this.worldId = id;
+    if (!this.ctx || !this.airFilter) return;
+    const f: Record<string, number> = { catacombs: 180, ossuary: 160, hedge: 320, energy: 900, frost: 650, magma: 120 };
+    this.airFilter.frequency.setTargetAtTime(f[id] ?? 180, this.ctx.currentTime, 1);
+    this.echo.delayTime.setTargetAtTime(id === 'hedge' ? 0.12 : id === 'frost' ? 0.31 : 0.23, this.ctx.currentTime, 0.5);
   }
 
   setVolume(v: number): void {
@@ -90,6 +136,23 @@ export class Ambience {
 
   update(dt: number): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.droneGain && this.droneFilter) {
+      const t = this.ctx.currentTime;
+      this.droneGain.gain.setTargetAtTime(0.03 + this.tension * 0.16, t, 0.8);
+      this.droneFilter.frequency.setTargetAtTime(200 + this.tension * 500, t, 0.8);
+    }
+    // eerie sounds far off in the dark: whispers, a scream, chains, knocks (§15)
+    this.eerieTimer -= dt;
+    if (this.eerieTimer <= 0) {
+      this.eerieTimer = 18 + Math.random() * 35;
+      const r = Math.random();
+      const pan = Math.random() * 1.8 - 0.9;
+      if (r < 0.3) this.whisper(pan, 0.25);
+      else if (r < 0.5) this.distantScream(pan);
+      else if (r < 0.7) this.chains(pan);
+      else if (r < 0.85) this.knocks(pan);
+      else this.childHum(pan);
+    }
     this.dripTimer -= dt;
     if (this.dripTimer <= 0) {
       this.dripTimer = 1.5 + Math.random() * 5;
@@ -272,6 +335,14 @@ export class Ambience {
     [523, 659, 784, 1046].forEach((f, i) => this.tone(t + i * 0.09, f, 1.2, 0.12, 'sine', undefined, true));
   }
 
+  /** Level up: a rising fanfare with a shimmer. */
+  levelUp(): void {
+    if (!this.ok) return;
+    const t = this.ctx!.currentTime;
+    [392, 523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(t + i * 0.07, f, 1.4, 0.1, 'triangle', undefined, true));
+    this.tone(t + 0.42, 1568, 1.8, 0.06, 'sine', undefined, true);
+  }
+
   boom(): void {
     if (!this.ok) return;
     const t = this.ctx!.currentTime;
@@ -317,6 +388,165 @@ export class Ambience {
     pan.connect(this.echo);
     osc.start(t);
     osc.stop(t + 0.15);
+  }
+
+  private panner(pan: number): StereoPannerNode {
+    const p = this.ctx!.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    p.connect(this.master);
+    p.connect(this.echo);
+    return p;
+  }
+
+  /** A voice-like tone through a formant filter: the base of moans and screams. */
+  private voice(t: number, from: number, to: number, dur: number, vol: number, formant: number, pan: number, vibrato = 6, type: OscillatorType = 'sawtooth'): void {
+    const ctx = this.ctx!;
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(from, t);
+    o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = vibrato;
+    const lg = ctx.createGain();
+    lg.gain.value = from * 0.03;
+    lfo.connect(lg).connect(o.frequency);
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = formant;
+    f.Q.value = 3;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + dur * 0.25);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(f).connect(g).connect(this.panner(pan));
+    o.start(t);
+    lfo.start(t);
+    o.stop(t + dur + 0.05);
+    lfo.stop(t + dur + 0.05);
+  }
+
+  /** Spider: a dry, rattling hiss. */
+  hiss(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    for (let k = 0; k < 6; k++) this.burst(t + k * 0.045, 0.07, vol * 0.35, 'highpass', 3500 + Math.random() * 2000, 1, { pan });
+    this.burst(t, 0.5, vol * 0.3, 'bandpass', 5200, 2, { pan, attack: 0.08 });
+  }
+
+  /** Witch: a cracked, high cackle. */
+  cackle(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    for (let k = 0; k < 5; k++) this.voice(t + k * 0.13, 620 - k * 40, 520 - k * 40, 0.12, vol * 0.3, 1400, pan, 30);
+  }
+
+  /** Mummy: a long, hollow moan. */
+  moan(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    this.voice(t, 140, 105, 1.8, vol * 0.45, 500, pan, 4);
+    this.voice(t + 0.1, 210, 160, 1.6, vol * 0.18, 900, pan, 5, 'triangle');
+  }
+
+  /** Archer: a crossbow string. */
+  twang(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    this.tone(t, 340, 0.25, vol * 0.35, 'triangle', 170);
+    this.burst(t, 0.04, vol * 0.4, 'highpass', 3000, 1, { pan });
+    this.burst(t + 0.02, 0.25, vol * 0.25, 'bandpass', 1800, 2, { pan, freqTo: 600 });
+  }
+
+  /** Evil rabbit: a piercing squeal. */
+  squeal(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    this.voice(t, 1500, 2600, 0.12, vol * 0.25, 2200, pan, 40, 'square');
+    this.voice(t + 0.12, 2600, 1300, 0.3, vol * 0.25, 2000, pan, 35, 'square');
+  }
+
+  /** A spell gathering: a rising, shimmering whine. */
+  cast(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    [1, 1.5, 2.02].forEach((r) => this.tone(t, 220 * r, 0.8, vol * 0.08, 'sine', 660 * r, true));
+    this.burst(t, 0.8, vol * 0.2, 'bandpass', 2500, 6, { pan, freqTo: 6000, attack: 0.5 });
+  }
+
+  /** Vanishing in smoke. */
+  whoosh(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    this.burst(this.ctx!.currentTime, 0.45, vol * 0.5, 'bandpass', 400, 1.2, { pan, freqTo: 3000, attack: 0.2 });
+  }
+
+  /** A heavy body hits the floor or a wall. */
+  thud(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    this.tone(t, 70, 0.3, vol * 0.6, 'sine', 35);
+    this.burst(t, 0.2, vol * 0.4, 'lowpass', 400, 1, { pan, echo: true });
+  }
+
+  /** The brute, out of breath. */
+  pant(pan: number, vol: number): void {
+    if (!this.ok || vol < 0.02) return;
+    const t = this.ctx!.currentTime;
+    for (let k = 0; k < 4; k++) this.burst(t + k * 0.55, 0.35, vol * 0.35, 'bandpass', 700, 1, { pan, attack: 0.1 });
+  }
+
+  /** A jumpscare stinger: a loud, dissonant hit with a sub thump. */
+  stinger(): void {
+    if (!this.ok) return;
+    const t = this.ctx!.currentTime;
+    [311, 329.6, 466, 622, 659].forEach((f) => this.tone(t, f, 1.4, 0.13, 'sawtooth', f * 0.94, true));
+    this.tone(t, 55, 0.9, 0.9, 'sine', 30);
+    this.burst(t, 0.6, 0.7, 'highpass', 1500, 0.7, { echo: true });
+  }
+
+  /** Breathy whispering that seems to come from the dark. */
+  whisper(pan: number, vol: number): void {
+    if (!this.ok) return;
+    const t = this.ctx!.currentTime;
+    const n = 4 + Math.floor(Math.random() * 5);
+    for (let k = 0; k < n; k++) {
+      const s = t + k * 0.16 + Math.random() * 0.08;
+      this.burst(s, 0.14 + Math.random() * 0.1, vol * (0.4 + Math.random() * 0.5), 'bandpass', 2500 + Math.random() * 3000, 5, { pan: pan + Math.sin(k) * 0.2, attack: 0.04 });
+    }
+  }
+
+  /** A far-off scream, echoing down the corridors. */
+  private distantScream(pan: number): void {
+    const t = this.ctx!.currentTime;
+    this.voice(t, 700, 900, 0.5, 0.06, 1100, pan, 7);
+    this.voice(t + 0.5, 900, 380, 1.3, 0.05, 1000, pan, 6);
+  }
+
+  private chains(pan: number): void {
+    const t = this.ctx!.currentTime;
+    for (let k = 0; k < 7; k++) this.burst(t + k * 0.09 + Math.random() * 0.05, 0.12, 0.08, 'bandpass', 3800 + Math.random() * 1500, 12, { pan, echo: true });
+  }
+
+  /** Three knocks inside the wall. */
+  knocks(pan: number): void {
+    if (!this.ok) return;
+    const t = this.ctx!.currentTime;
+    for (let k = 0; k < 3; k++) {
+      this.tone(t + k * 0.32, 120, 0.12, 0.25, 'sine', 70);
+      this.burst(t + k * 0.32, 0.08, 0.2, 'lowpass', 900, 1, { pan, echo: true });
+    }
+  }
+
+  /** A child humming three notes, somewhere far away. */
+  private childHum(pan: number): void {
+    const t = this.ctx!.currentTime;
+    [523, 494, 440, 494].forEach((f, i) => this.voice(t + i * 0.45, f, f * 0.99, 0.5, 0.035, 900, pan, 5, 'triangle'));
+  }
+
+  /** Footsteps that are not yours, just behind you. */
+  fakeSteps(pan: number): void {
+    if (!this.ok) return;
+    const t = this.ctx!.currentTime;
+    for (let k = 0; k < 4; k++) this.burst(t + k * 0.42, 0.09, 0.16, 'bandpass', 420, 1.2, { pan });
   }
 
   footstep(sprinting: boolean, crouching = false): void {

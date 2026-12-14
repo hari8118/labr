@@ -18,6 +18,8 @@ export interface RollOptions {
   minTier?: ItemTier;
   /** Kinds that must not come out (a second satchel, for example). */
   exclude?: readonly ItemKind[];
+  /** Spawn weight multipliers (each world favours some items, §6). */
+  boost?: Partial<Record<ItemKind, number>>;
 }
 
 /** §9.7: pick a tier (Common 60 / Uncommon 30 / Rare 10), then an item by weight within it. */
@@ -36,10 +38,11 @@ export function rollItem(rng: Rng, o: RollOptions = {}): ItemKind {
   const tier = rollTier(rng, o);
   let pool = LOOSE.filter((k) => ITEMS[k].tier === tier && !o.exclude?.includes(k));
   if (!pool.length) pool = LOOSE.filter((k) => !o.exclude?.includes(k));
-  const total = pool.reduce((s, k) => s + ITEMS[k].weight, 0);
+  const weight = (k: ItemKind) => ITEMS[k].weight * (o.boost?.[k] ?? 1);
+  const total = pool.reduce((s, k) => s + weight(k), 0);
   let r = rng.next() * total;
   for (const k of pool) {
-    r -= ITEMS[k].weight;
+    r -= weight(k);
     if (r <= 0) return k;
   }
   return pool[0];

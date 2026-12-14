@@ -29,6 +29,20 @@ done
 mkdir -p "$WORK/res/mipmap-anydpi-v26"
 cp "$RES_SRC/mipmap-anydpi-v26/ic_launcher.xml" "$WORK/res/mipmap-anydpi-v26/"
 cp "$RES_SRC/values/ic_launcher_background.xml" "$WORK/res/values/"
+# splash screen: shown as the window background while the game loads
+for d in "$RES_SRC"/drawable-land-*dpi; do
+  n="$(basename "$d" | sed 's/-land//')"
+  mkdir -p "$WORK/res/$n"
+  cp "$d/splash.png" "$WORK/res/$n/splash.png"
+done
+cat > "$WORK/res/values/styles.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LdSplash" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@drawable/splash</item>
+    </style>
+</resources>
+XML
 cp -r "$DIST"/. "$WORK/assets/public/"
 
 # compile

@@ -1,8 +1,8 @@
-import { ITEM_CHARGE, ITEMS, TORCH_BURN, VEST, WEAPONS } from '@ld/shared';
+import { ITEM_CHARGE, ITEMS, TORCH_BURN, VEST, WEAPONS, type WeaponKind } from '@ld/shared';
+import { icon } from './icons';
 import type { Inventory } from '../game/Inventory';
 
 const $ = (id: string) => document.getElementById(id)!;
-const WEAPON_ICON: Record<string, string> = { fists: '✊', bat: '🏏', sword: '🗡', firestick: '🔥' };
 
 /** The in-game HUD (§14.2). Writes to the DOM only when a value changes. */
 export class Hud {
@@ -24,8 +24,9 @@ export class Hud {
   private hurt = $('hurt');
   private banner = $('banner');
   private get slots(): HTMLButtonElement[] {
-    return [...document.querySelectorAll<HTMLButtonElement>('#slots .slot')];
+    return [...document.querySelectorAll<HTMLButtonElement>('#slots .slot:not(.offhand)')];
   }
+  private offhand = document.querySelector<HTMLButtonElement>('#slots .slot.offhand')!;
   private armorBar = $('armorbar');
   private armorFill = $('armor-fill');
   private bossBar = $('boss');
@@ -139,7 +140,7 @@ export class Hud {
   /** The backpack has 3 slots, or 5 with a Satchel. */
   private ensureSlots(n: number): void {
     const bar = document.getElementById('slots')!;
-    const have = bar.querySelectorAll('.slot').length - 1;
+    const have = bar.querySelectorAll('.slot:not(.offhand)').length - 1;
     for (let i = have; i > n; i--) {
       bar.querySelector(`.slot[data-slot="${i - 1}"]`)?.remove();
       this.last.delete(`slot-${i - 1}`);
@@ -165,21 +166,34 @@ export class Hud {
     const pips = Number.isFinite(inv.durability) ? Math.max(1, Math.ceil((inv.durability / wd.durability) * 5)) : 0;
     this.set('slot-w', `${w}|${pips}`, () => {
       const el = this.slots[0];
-      el.querySelector('.icon')!.textContent = WEAPON_ICON[w];
+      el.querySelector('.icon')!.innerHTML = icon(w);
       this.pips.forEach((pip, i) => pip.classList.toggle('on', i < pips));
       el.classList.toggle('worn', pips > 0 && pips <= 1);
       el.querySelector('.pips')!.classList.toggle('hidden', pips === 0);
       el.title = Number.isFinite(inv.durability) ? `${wd.name} (${inv.durability} hits left)` : wd.name;
     });
+    // the off hand: the torch (lit, lowered or out) and how many spares you carry
+    const spare = inv.spareTorches;
+    const fuel = Math.ceil((inv.torch / TORCH_BURN) * 10);
+    const state = inv.torch <= 0 ? 'out' : inv.torchLit ? 'lit' : 'down';
+    this.set('slot-t', `${state}|${fuel}|${spare}`, () => {
+      const el = this.offhand;
+      el.querySelector('.icon')!.innerHTML = icon('torch');
+      el.querySelector('.sub')!.textContent = spare ? `+${spare}` : '';
+      (el.querySelector('.charge i') as HTMLElement).style.width = `${fuel * 10}%`;
+      el.classList.toggle('lit', state === 'lit');
+      el.classList.toggle('down', state !== 'lit');
+      el.title = state === 'out' ? 'No torch' : state === 'lit' ? 'Torch raised (tap to lower)' : 'Torch lowered (tap to raise)';
+    });
     const slots = this.slots;
     inv.pack.forEach((s, i) => {
-      const full = s ? ITEM_CHARGE[s.kind] : undefined;
+      const full = s ? (ITEMS[s.kind].slot === 'weapon' ? WEAPONS[s.kind as WeaponKind].durability : ITEM_CHARGE[s.kind]) : undefined;
       const charge = s && full ? Math.ceil(((s.charge ?? 0) / full) * 10) : -1;
       const key = s ? `${s.kind}|${s.count}|${charge}` : '-';
       this.set(`slot-${i}`, key, () => {
         const el = slots[i + 1];
         if (!el) return;
-        el.querySelector('.icon')!.textContent = s ? ITEMS[s.kind].icon : '';
+        el.querySelector('.icon')!.innerHTML = s ? icon(s.kind) : '';
         el.querySelector('.sub')!.textContent = s && s.count > 1 ? `×${s.count}` : '';
         const bar = el.querySelector<HTMLElement>('.charge');
         if (bar) {
@@ -191,6 +205,42 @@ export class Hud {
         el.title = s ? `${ITEMS[s.kind].name}: ${ITEMS[s.kind].hint}` : 'Empty';
       });
     });
+  }
+
+  /** Level badge and experience bar (§8.4). */
+  xp(level: number, frac: number, points: number): void {
+    const f = Math.round(Math.min(1, frac) * 100);
+    this.set('xp', `${level}|${f}|${points}`, () => {
+      (document.getElementById('xp-fill') as HTMLElement).style.width = `${f}%`;
+      const lv = document.getElementById('level')!;
+      lv.textContent = `LV ${level}${points ? ' ★' : ''}`;
+      lv.title = points ? `${points} perk point${points > 1 ? 's' : ''} to spend in the Rest Chamber` : `Level ${level}`;
+    });
+  }
+
+  private popTimer = 0;
+  /** A small "+15 XP" line under the bars. */
+  xpPop(text: string): void {
+    const el = document.getElementById('xp-pop');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    window.clearTimeout(this.popTimer);
+    this.popTimer = window.setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  /** A quick full-screen flash (a jumpscare, a curse). */
+  flashColor(color: string, strength: number): void {
+    const el = document.getElementById('flash');
+    if (!el) return;
+    el.style.background = color;
+    el.style.transition = 'none';
+    el.style.opacity = String(strength);
+    void el.offsetWidth;
+    el.style.transition = 'opacity 0.6s ease-out';
+    el.style.opacity = '0';
   }
 
   flashSlot(index: number): void {
@@ -237,7 +287,7 @@ export class Hud {
     this.set('throw', `${kind}|${aiming}`, () => {
       this.throwBtn.classList.toggle('hidden', !kind);
       this.throwBtn.classList.toggle('on', aiming);
-      if (kind) this.throwBtn.textContent = ITEMS[kind].icon;
+      if (kind) this.throwBtn.innerHTML = icon(kind);
     });
   }
 

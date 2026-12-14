@@ -92,10 +92,12 @@ export interface PatchOptions {
   rise?: { height: number };
   /** World-space UVs with this tile size in meters (keeps texture continuous across pieces). */
   worldUvTile?: number;
+  /** Wrap a character in bandage stripes (the mummy), drawn from its bind-pose position. */
+  bandages?: boolean;
 }
 
 export function patchMazeMaterial(mat: THREE.Material, mask: LightMask, opts: PatchOptions = {}): void {
-  const key = `ld|${opts.rise ? 'r' : ''}|${opts.worldUvTile ?? ''}`;
+  const key = `ld|${opts.rise ? 'r' : ''}|${opts.worldUvTile ?? ''}|${opts.bandages ? 'b' : ''}`;
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mask.uniforms);
@@ -106,8 +108,10 @@ export function patchMazeMaterial(mat: THREE.Material, mask: LightMask, opts: Pa
       '#include <common>',
       `#include <common>
 varying vec3 vLdWorld;
+${opts.bandages ? 'varying vec3 vLdBind;' : ''}
 ${opts.rise ? 'attribute float aRise;\nuniform float ldWallH;' : ''}`,
     );
+    if (opts.bandages) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\nvLdBind = position;');
     if (opts.rise) {
       vs = vs.replace(
         '#include <begin_vertex>',
@@ -141,6 +145,9 @@ ldUv /= ${tile};
 #endif
 #ifdef USE_NORMALMAP
   vNormalMapUv = ldUv;
+#endif
+#ifdef USE_EMISSIVEMAP
+  vEmissiveMapUv = ldUv;
 #endif`
     : ''
 }`,
@@ -157,6 +164,7 @@ ldUv /= ${tile};
         '#include <common>',
         `#include <common>
 varying vec3 vLdWorld;
+${opts.bandages ? 'varying vec3 vLdBind;' : ''}
 uniform sampler2D ldMask0;
 uniform sampler2D ldMask1;
 uniform vec2 ldGrid;
@@ -171,6 +179,16 @@ float ldPick( vec4 a, vec4 b, int k ) {
   if ( k == 6 ) return b.b;
   return b.a;
 }`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        opts.bandages
+          ? `#include <map_fragment>
+float ldB = fract( vLdBind.y * 9.0 + sin( vLdBind.x * 5.0 + vLdBind.z * 3.0 ) * 0.35 );
+float ldGap = smoothstep( 0.0, 0.08, ldB ) * smoothstep( 1.0, 0.9, ldB );
+diffuseColor.rgb *= 0.45 + 0.55 * ldGap;
+diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.74, 0.68, 0.55 ) * ( 0.5 + 0.5 * ldGap ), 0.78 );`
+          : '#include <map_fragment>',
       )
       .replace(
         '#include <lights_fragment_begin>',

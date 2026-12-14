@@ -76,7 +76,7 @@ describe('combat numbers follow the plan', () => {
   it('healing, torch and Second Wind match §8.3, §9.4 and §9.6', () => {
     expect(HEALS.medkit).toEqual({ amount: 60, seconds: 2 });
     expect(HEALS.herbs).toEqual({ amount: 20, seconds: 5 });
-    expect(TORCH_BURN).toBe(180);
+    expect(TORCH_BURN).toBe(360);
     expect(SECOND_WIND.downedSeconds).toBe(10);
     expect(ITEMS.medkit.stack).toBe(2);
     expect(ITEMS.herbs.stack).toBe(3);

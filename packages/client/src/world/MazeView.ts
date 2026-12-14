@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CELL, FLAG_SIGIL, WALL_H, WALL_T, type Floor, type Maze, N, S, W } from '@ld/shared';
+import { CELL, FLAG_SIGIL, WALL_H, WALL_T, type Floor, type Maze, N, S, W, type WorldDef } from '@ld/shared';
 import type { Preset } from '../render/presets';
 import type { WorldTextures } from '../render/textures';
 import { patchMazeMaterial, type LightMask } from '../render/lightMask';
 import { simpleMaterial, surfaceMaterial } from '../render/materials';
 
 const CHUNK = 8;
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+const WHITE = new THREE.Color(0xffffff);
 const TILE = 2.25; // meters per wall texture tile
 
 interface Chunk {
@@ -65,6 +67,10 @@ export class MazeView {
   private maze: Maze;
   private flameMesh: THREE.InstancedMesh;
   private flameBase: THREE.Matrix4[] = [];
+  /** Sconces whose torch the player took (dark until the next Shift). */
+  private sconceDark: Uint8Array = new Uint8Array(0);
+  private glowGeo!: THREE.BufferGeometry;
+  private glowBase!: Float32Array;
   private disposables: { dispose(): void }[] = [];
   private tmpM = new THREE.Matrix4();
   private tmpS = new THREE.Matrix4();
@@ -74,6 +80,7 @@ export class MazeView {
     preset: Preset,
     tex: WorldTextures,
     mask: LightMask,
+    private world: WorldDef,
   ) {
     const m = floor.maze;
     this.maze = m;
@@ -171,6 +178,7 @@ export class MazeView {
     for (const s of [tex.floor, tex.ceiling]) {
       s.map.repeat.set(m.w, m.h);
       s.normalMap?.repeat.set(m.w, m.h);
+      s.emissiveMap?.repeat.set(m.w, m.h);
     }
     const floorMat = surfaceMaterial(preset, tex.floor);
     patchMazeMaterial(floorMat, mask);
@@ -192,7 +200,7 @@ export class MazeView {
     sigilGeo.rotateX(-Math.PI / 2);
     this.sigilMat = new THREE.MeshBasicMaterial({
       map: tex.sigil,
-      color: 0x3f6dff,
+      color: world.sigil,
       transparent: true,
       opacity: 0.4,
       blending: THREE.AdditiveBlending,
@@ -216,7 +224,7 @@ export class MazeView {
     // columns of light over the sigils, shown while the bell warns of a Shift (§5.1)
     const beamGeo = new THREE.CylinderGeometry(1.05, 1.35, WALL_H, 16, 1, true).translate(0, WALL_H / 2, 0);
     this.beamMat = new THREE.MeshBasicMaterial({
-      color: 0x4f7dff,
+      color: world.sigil,
       transparent: true,
       opacity: 0,
       blending: THREE.AdditiveBlending,
@@ -260,7 +268,7 @@ export class MazeView {
     const sconceGeo = mergeGeometries([bracket, stick, head])!;
     const sconceMat = simpleMaterial(preset, 0x2e2a26);
     const flameGeo = new THREE.ConeGeometry(0.09, 0.34, 6).translate(0, 0.17, 0);
-    const flameMat = new THREE.MeshBasicMaterial({ color: 0xffa040, fog: false });
+    const flameMat = new THREE.MeshBasicMaterial({ color: world.flame, fog: false });
     const sconceMesh = new THREE.InstancedMesh(sconceGeo, sconceMat, floor.sconces.length);
     this.flameMesh = new THREE.InstancedMesh(flameGeo, flameMat, floor.sconces.length);
     const glowPos = new Float32Array(floor.sconces.length * 3);
@@ -287,6 +295,9 @@ export class MazeView {
     });
     const glowGeo = new THREE.BufferGeometry();
     glowGeo.setAttribute('position', new THREE.BufferAttribute(glowPos, 3));
+    this.glowGeo = glowGeo;
+    this.glowBase = glowPos.slice();
+    this.sconceDark = new Uint8Array(floor.sconces.length);
     const glowMat = new THREE.PointsMaterial({
       map: tex.glow,
       size: 1.6,
@@ -307,6 +318,10 @@ export class MazeView {
     for (const c of this.chunks) c.mesh.visible = camPos.distanceTo(c.center) - c.radius < viewDistance;
     // flame flicker
     for (let i = 0; i < this.flameBase.length; i++) {
+      if (this.sconceDark[i]) {
+        this.flameMesh.setMatrixAt(i, ZERO);
+        continue;
+      }
       const f = 0.85 + Math.sin(time * 13 + i * 7.1) * 0.1 + Math.sin(time * 23.7 + i * 3.3) * 0.07;
       this.tmpS.makeScale(1, f, 1);
       this.tmpM.multiplyMatrices(this.flameBase[i], this.tmpS);
@@ -322,6 +337,22 @@ export class MazeView {
       this.refreshPillars(this.breaches);
       this.breaches = this.breaches.filter((b) => b.t < 1);
     }
+  }
+
+  isSconceLit(i: number): boolean {
+    return !this.sconceDark[i];
+  }
+
+  /** The player takes the torch from a sconce (dark = true), or every sconce is lit again (a Shift). */
+  setSconceDark(i: number, dark: boolean): void {
+    this.sconceDark[i] = dark ? 1 : 0;
+    const pos = this.glowGeo.getAttribute('position') as THREE.BufferAttribute;
+    pos.setY(i, dark ? -50 : this.glowBase[i * 3 + 1]);
+    pos.needsUpdate = true;
+  }
+
+  relightSconces(): void {
+    for (let i = 0; i < this.sconceDark.length; i++) if (this.sconceDark[i]) this.setSconceDark(i, false);
   }
 
   /**
@@ -349,14 +380,14 @@ export class MazeView {
   setAlert(level: number, time: number): void {
     if (level <= 0) {
       this.sigilMat.opacity = 0.32 + Math.sin(time * 1.6) * 0.08;
-      this.sigilMat.color.setHex(0x3f6dff);
+      this.sigilMat.color.setHex(this.world.sigil);
       this.beams.visible = false;
       return;
     }
     const speed = level >= 2 ? 9 : 3.2;
     const pulse = 0.5 + 0.5 * Math.sin(time * speed);
     this.sigilMat.opacity = 0.75 + pulse * 0.25;
-    this.sigilMat.color.setHex(level >= 2 ? 0x7fa6ff : 0x5584ff);
+    this.sigilMat.color.setHex(this.world.sigil).lerp(WHITE, level >= 2 ? 0.4 : 0.2);
     this.beams.visible = true;
     this.beamMat.opacity = 0.1 + pulse * (level >= 2 ? 0.16 : 0.09);
   }

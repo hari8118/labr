@@ -14,6 +14,20 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.1 (the agreed plan plus the 
 | Runs on any Android phone or tablet, scales automatically | ✅ one UI scale from the screen size, safe areas, bigger menus on tablets, upright play on tablets (§20.9). Checked at 7 sizes from 568×320 to 1280×800 and 800×1280 |
 | All single-player features | ✅ for Phases 1–5 except the rows marked ❌ below |
 
+## Play-test requests, round 2 (14 Dec, v0.3)
+| Request | Status |
+|---|---|
+| More monsters: spider, witch, mummy, rage monster, archer, evil rabbits | ✅ Cave Spider (hides on the ceiling, drops on you, spits webs, fears fire), Bone Witch (stamina curse, teleports, calls crawlers, frail), Mummy (grabs and slows, heals in the dark, burns well), Rage Brute (berserk charge, then out of breath and takes ×1.5 damage), Skeleton Archer (aims a red line, shoots, backs away; weak up close), Evil Rabbit (packs of 3–4, very fast, flee when alone) |
+| Monsters up to 2.5× bigger at random, each with powers and drawbacks | ✅ 62% normal, 26% Big (×1.2–1.65), 12% Giant (×1.75–2.5, capped by the ceiling): more health and damage and reach, slower, ignore knockback. Each kind's power and weakness is in its data and in How to play |
+| Smarter monsters | ✅ call others when they spot you, flank (spread around you instead of queueing), flee uphill when hurt, ranged kiting, ceiling ambush, berserk, regeneration, summons |
+| A different labyrinth per level | ✅ six worlds with their own walls, light, fog, floating motes, monsters and extra items: Stone Catacombs, Skull Ossuary, Thorn Hedge (vines), Energy Fields, Frozen Crypt, Magma Forge |
+| Jumpscares and horror sound | ✅ spiders dropping from the ceiling (stinger, flash, shake, vibration), a phantom that appears in your light and vanishes, fake footsteps behind you, knocking in the walls, whispers, distant screams, chains, a drone that rises with danger |
+| Level up the character | ✅ XP from kills (more for big and elite monsters), runes, chests, shifts and floors; each level adds health, stamina and damage; a perk point per level for 10 perks chosen in the Rest Chamber |
+| "Fire stick" stops glowing after the walls move | ✅ it was the hand torch burning out (3 min, the same moment as the first shift). Torch now burns 6 min, spare torches light themselves, wall torches can be taken, and wall torches relight after each shift |
+| Could not change from the fire stick / torch in hand by default | ✅ the torch has its own slot (tap to raise or lower it); tap your weapon to put it in the backpack, tap a backpack weapon to hold it |
+| More premium look, new icon | ✅ drawn icons for every item and button (no emoji), new app icon (carved labyrinth with a torch, gold rim) and splash screen shown while the app starts |
+| Rage monster / archer models | 🔶 built from the free KayKit characters (barbarian, skeleton rogue with crossbow); spider and rabbit are drawn in code |
+
 ## Phase 0: Setup & spikes
 | Item | Status |
 |---|---|

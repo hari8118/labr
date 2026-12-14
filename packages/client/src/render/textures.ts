@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Rng } from '@ld/shared';
+import { Rng, type WorldId } from '@ld/shared';
 
 /**
  * Procedural textures (§16): generated once at load, so the download stays tiny.
@@ -8,6 +8,8 @@ import { Rng } from '@ld/shared';
 export interface SurfaceTextures {
   map: THREE.Texture;
   normalMap?: THREE.Texture;
+  /** Parts that glow by themselves (energy lines, lava cracks). */
+  emissiveMap?: THREE.Texture;
 }
 
 export interface WorldTextures {
@@ -268,15 +270,415 @@ function glowTexture(): THREE.Texture {
   return t;
 }
 
-export function createCatacombTextures(size: number, normalMaps: boolean, anisotropy: number): WorldTextures {
-  const rng = new Rng(20261213);
-  // grey mountain stone: neutral, so the warm torchlight does not turn it yellow
-  const wall = stoneBlocks(size, rng, { rows: 5, base: [104, 106, 109], spread: 0.32, moss: 0.12, irregular: true, cracks: 10 });
-  const floor = stoneBlocks(size, rng, { rows: 3, base: [76, 77, 79], spread: 0.28, moss: 0.04, irregular: true, cracks: 6 });
-  const ceil = stoneBlocks(size, rng, { rows: 4, base: [50, 51, 54], spread: 0.3, moss: 0.03, irregular: true, cracks: 4 });
-  const surf = (s: { color: HTMLCanvasElement; height: HTMLCanvasElement }, strength: number): SurfaceTextures => ({
+interface Layer {
+  color: HTMLCanvasElement;
+  height: HTMLCanvasElement;
+  glow?: HTMLCanvasElement;
+}
+
+/** Draw something at (x, y) and at its wrapped copies, so the texture tiles. */
+function wrapped(size: number, x: number, y: number, r: number, draw: (x: number, y: number) => void): void {
+  for (const wx of [-size, 0, size]) {
+    for (const wy of [-size, 0, size]) {
+      const px = x + wx;
+      const py = y + wy;
+      if (px + r < 0 || py + r < 0 || px - r > size || py - r > size) continue;
+      draw(px, py);
+    }
+  }
+}
+
+/** The Skull Ossuary (§6): walls of stacked skulls in rows, bones packed between them. */
+function skullWall(size: number, rng: Rng): Layer {
+  const [color, ctx] = canvas(size);
+  const [height, hctx] = canvas(size);
+  ctx.fillStyle = '#1a1612';
+  ctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#000';
+  hctx.fillRect(0, 0, size, size);
+  // bones laid crosswise as filler
+  for (let i = 0; i < 70; i++) {
+    const x = rng.next() * size;
+    const y = rng.next() * size;
+    const a = rng.next() * Math.PI;
+    const len = size * (0.05 + rng.next() * 0.06);
+    const v = 120 + rng.int(50);
+    wrapped(size, x, y, len, (px, py) => {
+      for (const [c, col] of [
+        [ctx, `rgb(${v},${v - 8},${v - 22})`],
+        [hctx, 'rgb(110,110,110)'],
+      ] as [CanvasRenderingContext2D, string][]) {
+        c.save();
+        c.translate(px, py);
+        c.rotate(a);
+        c.fillStyle = col;
+        c.fillRect(-len / 2, -size * 0.008, len, size * 0.016);
+        c.beginPath();
+        c.arc(-len / 2, 0, size * 0.014, 0, Math.PI * 2);
+        c.arc(len / 2, 0, size * 0.014, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+    });
+  }
+  const rows = 4;
+  const rowH = size / rows;
+  for (let r = 0; r < rows; r++) {
+    const cols = 5;
+    const off = (r % 2) * 0.5;
+    for (let c = 0; c < cols; c++) {
+      const cx = ((c + off + (rng.next() - 0.5) * 0.15) / cols) * size;
+      const cy = (r + 0.5 + (rng.next() - 0.5) * 0.1) * rowH;
+      const w = (size / cols) * (0.36 + rng.next() * 0.05);
+      const h = rowH * 0.42;
+      const v = 150 + rng.int(60);
+      const tilt = (rng.next() - 0.5) * 0.3;
+      wrapped(size, cx, cy, w * 1.2, (px, py) => {
+        // the cranium and jaw
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(tilt);
+        const g = ctx.createRadialGradient(-w * 0.2, -h * 0.4, w * 0.1, 0, 0, w * 1.1);
+        g.addColorStop(0, `rgb(${v + 30},${v + 22},${v + 5})`);
+        g.addColorStop(1, `rgb(${v - 50},${v - 58},${v - 70})`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(0, -h * 0.1, w * 0.5, h * 0.62, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(-w * 0.3, h * 0.25, w * 0.6, h * 0.35);
+        // eye sockets, nose, teeth
+        ctx.fillStyle = '#0d0907';
+        for (const sx of [-1, 1]) {
+          ctx.beginPath();
+          ctx.ellipse(sx * w * 0.2, h * 0.02, w * 0.13, h * 0.16, sx * 0.25, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.moveTo(0, h * 0.18);
+        ctx.lineTo(-w * 0.06, h * 0.32);
+        ctx.lineTo(w * 0.06, h * 0.32);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(13,9,7,0.8)';
+        for (let t = -2; t <= 2; t++) ctx.fillRect(t * w * 0.1 - 1, h * 0.42, 2, h * 0.16);
+        ctx.restore();
+        hctx.save();
+        hctx.translate(px, py);
+        hctx.rotate(tilt);
+        const hg = hctx.createRadialGradient(0, -h * 0.1, 0, 0, -h * 0.1, w * 0.6);
+        hg.addColorStop(0, '#fff');
+        hg.addColorStop(1, '#555');
+        hctx.fillStyle = hg;
+        hctx.beginPath();
+        hctx.ellipse(0, -h * 0.1, w * 0.5, h * 0.62, 0, 0, Math.PI * 2);
+        hctx.fill();
+        hctx.fillStyle = '#000';
+        for (const sx of [-1, 1]) {
+          hctx.beginPath();
+          hctx.ellipse(sx * w * 0.2, h * 0.02, w * 0.13, h * 0.16, 0, 0, Math.PI * 2);
+          hctx.fill();
+        }
+        hctx.restore();
+      });
+    }
+  }
+  overlayNoise(ctx, size, rng, 0.3, [8, 40, 160]);
+  return { color, height };
+}
+
+/** The Thorn Hedge (§6): a dense wall of dark leaves, black thorny vines and a few red berries. */
+function hedgeWall(size: number, rng: Rng, floor = false): Layer {
+  const [color, ctx] = canvas(size);
+  const [height, hctx] = canvas(size);
+  ctx.fillStyle = floor ? '#2a2218' : '#0b1609';
+  ctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#202020';
+  hctx.fillRect(0, 0, size, size);
+  if (floor) overlayNoise(ctx, size, rng, 0.6, [10, 40, 120]);
+  const leaves = floor ? 500 : 2600;
+  for (let i = 0; i < leaves; i++) {
+    const x = rng.next() * size;
+    const y = rng.next() * size;
+    const len = size * (floor ? 0.008 : 0.02) * (0.6 + rng.next());
+    const a = rng.next() * Math.PI * 2;
+    const g = 50 + rng.int(70);
+    const col = floor ? `rgba(${30 + rng.int(30)},${g},${20 + rng.int(15)},0.8)` : `rgb(${12 + rng.int(25)},${g},${15 + rng.int(25)})`;
+    const lift = 80 + rng.int(170);
+    wrapped(size, x, y, len, (px, py) => {
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(px, py, len, len * 0.42, a, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px - Math.cos(a) * len, py - Math.sin(a) * len);
+      ctx.lineTo(px + Math.cos(a) * len, py + Math.sin(a) * len);
+      ctx.stroke();
+      hctx.fillStyle = `rgb(${lift},${lift},${lift})`;
+      hctx.beginPath();
+      hctx.ellipse(px, py, len, len * 0.42, a, 0, Math.PI * 2);
+      hctx.fill();
+    });
+  }
+  if (!floor) {
+    // black thorny vines winding up through the leaves
+    for (let v = 0; v < 9; v++) {
+      let px = rng.next() * size;
+      let py = size;
+      let a = -Math.PI / 2 + (rng.next() - 0.5) * 0.6;
+      ctx.strokeStyle = '#120d08';
+      hctx.strokeStyle = '#fff';
+      ctx.lineWidth = hctx.lineWidth = size * 0.008;
+      for (let k = 0; k < 40; k++) {
+        a += (rng.next() - 0.5) * 0.5;
+        const nx = px + Math.cos(a) * size * 0.03;
+        const ny = py + Math.sin(a) * size * 0.03;
+        for (const [c] of [[ctx], [hctx]] as [CanvasRenderingContext2D][]) {
+          for (const wy of [0, size, -size]) {
+            c.beginPath();
+            c.moveTo(px, py + wy);
+            c.lineTo(nx, ny + wy);
+            c.stroke();
+          }
+        }
+        if (k % 3 === 0) {
+          ctx.fillStyle = '#1d140c';
+          ctx.beginPath();
+          ctx.moveTo(nx, ny);
+          ctx.lineTo(nx + Math.cos(a + 1.4) * size * 0.015, ny + Math.sin(a + 1.4) * size * 0.015);
+          ctx.lineTo(nx + Math.cos(a) * size * 0.006, ny + Math.sin(a) * size * 0.006);
+          ctx.fill();
+        }
+        px = nx;
+        py = ny;
+        if (py < 0) py += size;
+      }
+    }
+    for (let i = 0; i < 40; i++) {
+      ctx.fillStyle = rng.next() < 0.7 ? '#8a1010' : '#c9b8e0';
+      ctx.beginPath();
+      ctx.arc(rng.next() * size, rng.next() * size, size * 0.004 + 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  overlayNoise(ctx, size, rng, 0.25, [16, 64]);
+  return { color, height };
+}
+
+/** The Energy Fields (§6): dark panels crossed by glowing lines of light (they glow on their own). */
+function energyWall(size: number, rng: Rng, hue: [number, number, number], floor = false): Layer {
+  const [color, ctx] = canvas(size);
+  const [height, hctx] = canvas(size);
+  const [glow, gctx] = canvas(size);
+  ctx.fillStyle = floor ? '#0c0d16' : '#0f1020';
+  ctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#808080';
+  hctx.fillRect(0, 0, size, size);
+  gctx.fillStyle = '#000';
+  gctx.fillRect(0, 0, size, size);
+  // panels
+  const n = floor ? 4 : 3;
+  const cell = size / n;
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const v = 18 + rng.int(14);
+      ctx.fillStyle = `rgb(${v},${v},${v + 14})`;
+      ctx.fillRect(x * cell + 3, y * cell + 3, cell - 6, cell - 6);
+      hctx.fillStyle = '#c0c0c0';
+      hctx.fillRect(x * cell + 3, y * cell + 3, cell - 6, cell - 6);
+    }
+  overlayNoise(ctx, size, rng, 0.25, [20, 80]);
+  const [r, g, b] = hue;
+  const line = (c: CanvasRenderingContext2D, w: number, a: number, pts: [number, number][]) => {
+    c.strokeStyle = `rgba(${r},${g},${b},${a})`;
+    c.lineWidth = w;
+    c.beginPath();
+    pts.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py)));
+    c.stroke();
+  };
+  // circuit traces with right-angle turns, and glowing seams between panels
+  for (let k = 0; k <= n; k++) {
+    for (const c of [ctx, gctx]) {
+      line(c, size * 0.006, 0.9, [
+        [k * cell, 0],
+        [k * cell, size],
+      ]);
+      line(c, size * 0.006, 0.9, [
+        [0, k * cell],
+        [size, k * cell],
+      ]);
+    }
+  }
+  for (let t = 0; t < (floor ? 8 : 14); t++) {
+    let px = Math.round(rng.next() * n) * cell;
+    let py = rng.next() * size;
+    const pts: [number, number][] = [[px, py]];
+    for (let s = 0; s < 4; s++) {
+      if (s % 2 === 0) px += (rng.next() - 0.5) * cell * 1.2;
+      else py += (rng.next() - 0.5) * cell * 1.2;
+      pts.push([px, py]);
+    }
+    for (const c of [ctx, gctx]) {
+      c.shadowColor = `rgb(${r},${g},${b})`;
+      c.shadowBlur = size * 0.01;
+      line(c, size * 0.004, 0.85, pts);
+      c.fillStyle = `rgb(${r},${g},${b})`;
+      c.beginPath();
+      c.arc(px, py, size * 0.008, 0, Math.PI * 2);
+      c.fill();
+      c.shadowBlur = 0;
+    }
+  }
+  // hexagonal energy shimmer
+  if (!floor) {
+    gctx.globalAlpha = 0.25;
+    for (let i = 0; i < 30; i++) {
+      const cx = rng.next() * size;
+      const cy = rng.next() * size;
+      const rad = size * 0.03;
+      gctx.strokeStyle = `rgb(${r},${g},${b})`;
+      gctx.lineWidth = 1.5;
+      gctx.beginPath();
+      for (let k = 0; k <= 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        const px = cx + Math.cos(a) * rad;
+        const py = cy + Math.sin(a) * rad;
+        if (k) gctx.lineTo(px, py);
+        else gctx.moveTo(px, py);
+      }
+      gctx.stroke();
+    }
+    gctx.globalAlpha = 1;
+  }
+  return { color, height, glow };
+}
+
+/** The Frozen Crypt (§6): blocks of blue-white ice with frost, cracks and frozen bubbles. */
+function iceWall(size: number, rng: Rng, floor = false): Layer {
+  const s = stoneBlocks(size, rng, {
+    rows: floor ? 3 : 4,
+    base: floor ? [150, 170, 190] : [130, 160, 190],
+    spread: 0.18,
+    moss: 0,
+    irregular: !floor,
+    cracks: 14,
+  });
+  const ctx = s.color.getContext('2d')!;
+  // frost: soft white patches, brighter near the bottom
+  for (let i = 0; i < 60; i++) {
+    const x = rng.next() * size;
+    const y = rng.next() * size;
+    const rad = size * (0.02 + rng.next() * 0.06);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+    g.addColorStop(0, 'rgba(235,245,255,0.35)');
+    g.addColorStop(1, 'rgba(235,245,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  }
+  // frozen bubbles
+  for (let i = 0; i < size * 0.3; i++) {
+    ctx.strokeStyle = 'rgba(230,245,255,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(rng.next() * size, rng.next() * size, 1 + rng.next() * size * 0.004, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // a deep blue tint in the joints
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = 'rgb(200,225,255)';
+  ctx.fillRect(0, 0, size, size);
+  ctx.globalCompositeOperation = 'source-over';
+  return s;
+}
+
+/** The Magma Forge (§6): black basalt with cracks of glowing lava (the cracks glow on their own). */
+function magmaWall(size: number, rng: Rng, floor = false): Layer {
+  const s = stoneBlocks(size, rng, { rows: floor ? 3 : 5, base: [42, 38, 36], spread: 0.35, moss: 0, irregular: true, cracks: 4 });
+  const ctx = s.color.getContext('2d')!;
+  const [glow, gctx] = canvas(size);
+  gctx.fillStyle = '#000';
+  gctx.fillRect(0, 0, size, size);
+  // lava veins: glowing wandering cracks, wider and hotter on the floor
+  const veins = floor ? 14 : 9;
+  for (let i = 0; i < veins; i++) {
+    let px = rng.next() * size;
+    let py = rng.next() * size;
+    let a = rng.next() * Math.PI * 2;
+    const steps = 10 + rng.int(14);
+    const w = size * (floor ? 0.012 : 0.007) * (0.6 + rng.next());
+    const pts: [number, number][] = [[px, py]];
+    for (let k = 0; k < steps; k++) {
+      a += (rng.next() - 0.5) * 1.1;
+      px += Math.cos(a) * size * 0.025;
+      py += Math.sin(a) * size * 0.025;
+      pts.push([px, py]);
+    }
+    for (const [c, col, lw, blur] of [
+      [gctx, 'rgba(255,90,10,0.9)', w * 2.6, size * 0.02],
+      [gctx, 'rgba(255,200,80,1)', w, 0],
+      [ctx, 'rgba(255,110,20,0.95)', w * 1.4, size * 0.01],
+    ] as [CanvasRenderingContext2D, string, number, number][]) {
+      c.strokeStyle = col;
+      c.lineWidth = lw;
+      c.shadowColor = 'rgb(255,80,0)';
+      c.shadowBlur = blur;
+      c.lineCap = 'round';
+      c.beginPath();
+      pts.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
+      c.stroke();
+      c.shadowBlur = 0;
+    }
+  }
+  // soot and embers
+  for (let i = 0; i < size; i++) {
+    ctx.fillStyle = rng.next() < 0.8 ? 'rgba(0,0,0,0.3)' : 'rgba(255,140,40,0.5)';
+    ctx.fillRect(rng.next() * size, rng.next() * size, 1 + rng.int(2), 1 + rng.int(2));
+  }
+  return { ...s, glow };
+}
+
+/** The textures of one world (§6): walls, floor and ceiling, generated in code. */
+export function createWorldTextures(world: WorldId, size: number, normalMaps: boolean, anisotropy: number): WorldTextures {
+  const rng = new Rng(20261213 + WORLD_SEED[world]);
+  let wall: Layer;
+  let floor: Layer;
+  let ceil: Layer;
+  switch (world) {
+    case 'ossuary':
+      wall = skullWall(size, rng);
+      floor = stoneBlocks(size, rng, { rows: 3, base: [84, 78, 70], spread: 0.28, moss: 0.02, irregular: true, cracks: 8 });
+      ceil = stoneBlocks(size, rng, { rows: 4, base: [48, 44, 40], spread: 0.3, moss: 0, irregular: true, cracks: 4 });
+      break;
+    case 'hedge':
+      wall = hedgeWall(size, rng);
+      floor = hedgeWall(size, rng, true);
+      ceil = hedgeWall(size, rng);
+      break;
+    case 'energy':
+      wall = energyWall(size, rng, [70, 200, 255]);
+      floor = energyWall(size, rng, [200, 70, 255], true);
+      ceil = energyWall(size, rng, [40, 90, 160], true);
+      break;
+    case 'frost':
+      wall = iceWall(size, rng);
+      floor = iceWall(size, rng, true);
+      ceil = stoneBlocks(size, rng, { rows: 4, base: [60, 72, 88], spread: 0.3, moss: 0, irregular: true, cracks: 4 });
+      break;
+    case 'magma':
+      wall = magmaWall(size, rng);
+      floor = magmaWall(size, rng, true);
+      ceil = stoneBlocks(size, rng, { rows: 4, base: [30, 26, 24], spread: 0.3, moss: 0, irregular: true, cracks: 4 });
+      break;
+    default:
+      // grey mountain stone: neutral, so the warm torchlight does not turn it yellow
+      wall = stoneBlocks(size, rng, { rows: 5, base: [104, 106, 109], spread: 0.32, moss: 0.12, irregular: true, cracks: 10 });
+      floor = stoneBlocks(size, rng, { rows: 3, base: [76, 77, 79], spread: 0.28, moss: 0.04, irregular: true, cracks: 6 });
+      ceil = stoneBlocks(size, rng, { rows: 4, base: [50, 51, 54], spread: 0.3, moss: 0.03, irregular: true, cracks: 4 });
+  }
+  const surf = (s: Layer, strength: number): SurfaceTextures => ({
     map: toTexture(s.color, true, anisotropy),
     normalMap: normalMaps ? toTexture(normalFromHeight(s.height, strength), false, anisotropy) : undefined,
+    emissiveMap: s.glow ? toTexture(s.glow, true, anisotropy) : undefined,
   });
   return {
     wall: surf(wall, 4),
@@ -287,10 +689,13 @@ export function createCatacombTextures(size: number, normalMaps: boolean, anisot
   };
 }
 
+const WORLD_SEED: Record<WorldId, number> = { catacombs: 0, ossuary: 11, hedge: 23, energy: 37, frost: 41, magma: 53 };
+
 export function disposeTextures(t: WorldTextures): void {
   for (const s of [t.wall, t.floor, t.ceiling]) {
     s.map.dispose();
     s.normalMap?.dispose();
+    s.emissiveMap?.dispose();
   }
   t.sigil.dispose();
   t.glow.dispose();

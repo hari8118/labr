@@ -116,7 +116,7 @@ export const ITEMS: Record<ItemKind, ItemDef> = {
   flare: { name: 'Flare', slot: 'pack', stack: 2, uses: 1, tier: 'uncommon', weight: 7, icon: '🎇', hint: 'Throw it: bright red light for 30 s' },
   medkit: { name: 'Medkit', slot: 'pack', stack: 2, uses: 1, tier: 'common', weight: 7, icon: '✚', hint: '+60 health' },
   herbs: { name: 'Herbs', slot: 'pack', stack: 3, uses: 1, tier: 'common', weight: 12, icon: '🌿', hint: '+20 health' },
-  torch: { name: 'Torch', slot: 'instant', stack: 1, uses: 1, tier: 'common', weight: 16, icon: '🕯', hint: 'A fresh torch: 3 minutes of light' },
+  torch: { name: 'Spare Torch', slot: 'pack', stack: 3, uses: 1, tier: 'common', weight: 16, icon: '🕯', hint: 'Lights itself when yours burns out · tap to light it now' },
   flint: { name: 'Flint', slot: 'pack', stack: 6, uses: 3, tier: 'uncommon', weight: 5, icon: '✨', hint: 'Tap to relight your torch fully' },
   goggles: { name: 'Night Goggles', slot: 'pack', stack: 1, uses: 1, tier: 'uncommon', weight: 9, icon: '🥽', hint: 'Tap to see in the dark (battery)' },
   chalk: { name: 'Chalk', slot: 'pack', stack: 40, uses: 20, tier: 'common', weight: 6, icon: '🖍', hint: 'Tap to mark a wall (a Shift erases marks)' },
@@ -222,7 +222,7 @@ export const HEALS = { medkit: { amount: 60, seconds: 2 }, herbs: { amount: 20, 
 export const MEDKIT_HEAL = HEALS.medkit.amount;
 export const HERBS_HEAL = HEALS.herbs.amount;
 /** Seconds of light in a full torch (§9.4). */
-export const TORCH_BURN = 180;
+export const TORCH_BURN = 360;
 /** Solo Second Wind (§8.3): once per floor, at 0 HP you are downed this long and can heal yourself back up. */
 export const SECOND_WIND = { downedSeconds: 10, invulnerable: 2 } as const;
 
@@ -255,11 +255,25 @@ export const PLAYER = {
 export const MONSTER_RULES = { recycleSteps: 20, recycleAfter: 30, farRange: 30, farThink: 1.0, think: 0.2 } as const;
 
 // ---------- monsters (§11) ----------
-export type MonsterKind = 'crawler' | 'stalker' | 'knight' | 'warden';
+export type MonsterKind = 'crawler' | 'stalker' | 'knight' | 'warden' | 'spider' | 'witch' | 'mummy' | 'brute' | 'archer' | 'rabbit';
+
+/** A monster's ranged attack: it stops, aims for `aim` seconds (a visible warning), then fires. */
+export interface RangedDef {
+  projectile: 'bolt' | 'curse' | 'web';
+  /** Shoots from this far (meters) when it can see you. */
+  min: number;
+  max: number;
+  aim: number;
+  speed: number;
+  damage: number;
+  cooldown: number;
+  /** Extra effect on a hit: slow (web) or drain (stamina, the witch's curse). */
+  effect?: 'slow' | 'drain';
+}
 
 export interface MonsterDef {
   name: string;
-  model: 'skel_minion' | 'skel_rogue' | 'skel_warrior';
+  model: 'skel_minion' | 'skel_rogue' | 'skel_warrior' | 'mage' | 'barbarian' | 'rogue' | 'spider' | 'rabbit';
   health: number;
   wanderSpeed: number;
   chaseSpeed: number;
@@ -282,6 +296,16 @@ export interface MonsterDef {
   fearsFire?: boolean;
   /** Body tint (the Warden is pale stone). */
   tint?: number;
+  ranged?: RangedDef;
+  /** A hit also slows you (the mummy's grab, the spider's bite): factor and seconds. */
+  grab?: { slow: number; seconds: number };
+  /** Below this share of health it runs away for a while (0 = never). */
+  fleeBelow?: number;
+  /** Largest random size (×, §11.5); the game also keeps the monster under the ceiling. */
+  maxSize: number;
+  /** One line each for the bestiary and tips. */
+  power: string;
+  weakness: string;
 }
 
 export const MONSTERS: Record<MonsterKind, MonsterDef> = {
@@ -301,6 +325,10 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     radius: 0.46,
     heavy: false,
     eyes: 0xff5a2a,
+    fleeBelow: 0,
+    maxSize: 2.5,
+    power: 'Fast, comes in numbers',
+    weakness: 'Brittle: blunt weapons and fire break it',
   },
   stalker: {
     name: 'Grave Stalker',
@@ -319,6 +347,10 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     heavy: false,
     eyes: 0x9b6bff,
     fearsFire: true,
+    fleeBelow: 0.2,
+    maxSize: 2.5,
+    power: 'The fastest skeleton, hunts from the dark',
+    weakness: 'Fears fire, runs when badly hurt',
   },
   knight: {
     name: 'Bone Knight',
@@ -336,6 +368,9 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     radius: 0.66,
     heavy: true,
     eyes: 0xff2020,
+    maxSize: 2.5,
+    power: 'Armored, hits very hard, steps out of the walls at a Shift',
+    weakness: 'Slow, and its long swing can be dodged; grenades',
   },
   /**
    * The Warden (§11.3): a huge stone-pale knight that hunts by sound. On Floors 3–5 it cannot die:
@@ -358,8 +393,170 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     heavy: true,
     eyes: 0xff1a1a,
     tint: 0xb8b4ac,
+    maxSize: 1,
+    power: 'Hunts by sound, charges, cannot die before Floor 6',
+    weakness: 'Grenades stun it, fire makes it back off, walls stop its charge',
+  },
+  spider: {
+    name: 'Cave Spider',
+    model: 'spider',
+    health: 26,
+    wanderSpeed: 1.6,
+    chaseSpeed: 5.6,
+    damage: 7,
+    reach: 1.6,
+    windup: 0.3,
+    cooldown: 1.0,
+    weak: { blunt: 1.3, slash: 1.2, fire: 2.2, explosive: 1.5 },
+    crush: 1,
+    scale: 1,
+    radius: 0.5,
+    heavy: false,
+    eyes: 0xff3030,
+    fearsFire: true,
+    ranged: { projectile: 'web', min: 3.5, max: 10, aim: 0.45, speed: 13, damage: 3, cooldown: 6, effect: 'slow' },
+    grab: { slow: 0.75, seconds: 1.2 },
+    fleeBelow: 0.3,
+    maxSize: 2.5,
+    power: 'Waits on the ceiling and drops on you; spits webs that slow you',
+    weakness: 'Very weak to fire, fragile',
+  },
+  witch: {
+    name: 'Bone Witch',
+    model: 'mage',
+    health: 48,
+    wanderSpeed: 1.2,
+    chaseSpeed: 3.2,
+    damage: 6,
+    reach: 1.8,
+    windup: 0.5,
+    cooldown: 1.6,
+    weak: { blunt: 1.2, slash: 1.3, fire: 1.3, explosive: 1.5 },
+    crush: 1,
+    scale: 1.25,
+    radius: 0.46,
+    heavy: false,
+    eyes: 0x7dff6a,
+    tint: 0x6a7a66,
+    ranged: { projectile: 'curse', min: 4, max: 13, aim: 0.85, speed: 9, damage: 13, cooldown: 3.4, effect: 'drain' },
+    fleeBelow: 0,
+    maxSize: 2.2,
+    power: 'Curses from afar (drains stamina), vanishes when you get close, raises the dead',
+    weakness: 'Fragile, and stands still while casting: rush her',
+  },
+  mummy: {
+    name: 'Mummy',
+    model: 'rogue',
+    health: 110,
+    wanderSpeed: 0.9,
+    chaseSpeed: 2.3,
+    damage: 14,
+    reach: 2.0,
+    windup: 0.6,
+    cooldown: 1.6,
+    weak: { blunt: 0.8, slash: 1, fire: 2.6, explosive: 1.2 },
+    crush: 0.6,
+    scale: 1.35,
+    radius: 0.55,
+    heavy: true,
+    eyes: 0x55ff9a,
+    tint: 0xc8b896,
+    grab: { slow: 0.45, seconds: 2.4 },
+    maxSize: 2.2,
+    power: 'Tough, its grip holds you in place, heals itself slowly',
+    weakness: 'Slow; old bandages burn: fire hurts it a lot and stops its healing',
+  },
+  brute: {
+    name: 'Rage Brute',
+    model: 'barbarian',
+    health: 170,
+    wanderSpeed: 1.3,
+    chaseSpeed: 3.3,
+    damage: 26,
+    reach: 2.5,
+    windup: 0.62,
+    cooldown: 1.7,
+    weak: { blunt: 1, slash: 1, fire: 1.1, explosive: 1.4 },
+    crush: 0.5,
+    scale: 1.55,
+    radius: 0.66,
+    heavy: true,
+    eyes: 0xff3a1a,
+    tint: 0xb06a58,
+    maxSize: 2.1,
+    power: 'Charges, and goes berserk when hurt (faster, harder hits)',
+    weakness: 'Out of breath after a charge (takes 50% more damage); walls stop its charge',
+  },
+  archer: {
+    name: 'Skeleton Archer',
+    model: 'skel_rogue',
+    health: 34,
+    wanderSpeed: 1.3,
+    chaseSpeed: 3.6,
+    damage: 5,
+    reach: 1.7,
+    windup: 0.45,
+    cooldown: 1.4,
+    weak: { blunt: 1.5, slash: 0.8, fire: 1.5, explosive: 1.5 },
+    crush: 1,
+    scale: 1.3,
+    radius: 0.46,
+    heavy: false,
+    eyes: 0xffd040,
+    ranged: { projectile: 'bolt', min: 4.5, max: 15, aim: 0.75, speed: 19, damage: 13, cooldown: 2.6 },
+    fleeBelow: 0,
+    maxSize: 2.2,
+    power: 'Shoots crossbow bolts from a distance and keeps away from you',
+    weakness: 'Weak up close, slow to reload; a raised shield stops its bolts',
+  },
+  rabbit: {
+    name: 'Evil Rabbit',
+    model: 'rabbit',
+    health: 12,
+    wanderSpeed: 1.8,
+    chaseSpeed: 6.3,
+    damage: 5,
+    reach: 1.3,
+    windup: 0.22,
+    cooldown: 0.8,
+    weak: { blunt: 1.2, slash: 1.2, fire: 1.5, explosive: 2 },
+    crush: 1,
+    scale: 1,
+    radius: 0.32,
+    heavy: false,
+    eyes: 0xff1010,
+    fleeBelow: 0.99,
+    maxSize: 2.5,
+    power: 'Hunts in packs, very fast, its scream wakes the others',
+    weakness: 'One good hit kills it; it runs when hurt or alone',
   },
 };
+
+/** Weights for a random monster size (§11.5): most are normal, some big, a few giants. */
+export const MONSTER_SIZE = { normal: 0.62, big: 0.26, giant: 0.12 } as const;
+
+/** Roll a size factor (1 … def.maxSize). `r1`, `r2` are random numbers in [0, 1). */
+export function rollMonsterSize(kind: MonsterKind, r1: number, r2: number): number {
+  const max = MONSTERS[kind].maxSize;
+  if (max <= 1) return 1;
+  const band = r1 < MONSTER_SIZE.normal ? [1, 1.15] : r1 < MONSTER_SIZE.normal + MONSTER_SIZE.big ? [1.2, 1.65] : [1.75, max];
+  return Math.min(max, band[0] + (band[1] - band[0]) * r2);
+}
+
+/**
+ * What a size does (§11.5): bigger means more health and harder hits, a longer reach, but slower.
+ * Giants (×1.7 or more) shrug off knockback.
+ */
+export function sizeStats(size: number) {
+  return {
+    health: Math.pow(size, 1.5),
+    damage: Math.pow(size, 0.65),
+    reach: Math.min(1.6, Math.pow(size, 0.5)),
+    speed: Math.pow(size, -0.22),
+    radius: Math.min(1.7, size),
+    heavy: size >= 1.7,
+  };
+}
 
 /** §11.3 The Warden's rules. */
 export const WARDEN = {

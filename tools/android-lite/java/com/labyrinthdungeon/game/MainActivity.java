@@ -44,7 +44,8 @@ public class MainActivity extends Activity {
             w.setAttributes(lp);
         }
         web = new WebView(this);
-        web.setBackgroundColor(Color.BLACK);
+        // transparent until the page paints, so the splash (window background) shows while the WebView starts
+        web.setBackgroundColor(Color.TRANSPARENT);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -54,6 +55,12 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setUserAgentString(s.getUserAgentString() + " LabyrinthDungeonApp");
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                view.setBackgroundColor(Color.BLACK);
+                getWindow().setBackgroundDrawable(null);
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 String url = req.getUrl().toString();

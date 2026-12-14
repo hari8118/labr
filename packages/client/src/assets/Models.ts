@@ -5,12 +5,23 @@ import type { Preset } from '../render/presets';
 import { patchMazeMaterial, type LightMask } from '../render/lightMask';
 
 /** CC0 models by Kay Lousberg (KayKit), built by tools/build-models.mjs (see ASSETS.md). */
-export type CharacterName = 'player' | 'skel_minion' | 'skel_rogue' | 'skel_warrior';
-export type PropName = 'sword' | 'bomb' | 'skelBlade' | 'skelAxe';
+export type CharacterName = 'player' | 'skel_minion' | 'skel_rogue' | 'skel_warrior' | 'mage' | 'barbarian' | 'rogue';
+export type PropName = 'sword' | 'bomb' | 'skelBlade' | 'skelAxe' | 'crossbow';
 
-const CHARACTERS: CharacterName[] = ['player', 'skel_minion', 'skel_rogue', 'skel_warrior'];
-/** Standing height in meters for each model (before a monster's own scale). */
-const HEIGHT: Record<CharacterName, number> = { player: 1.78, skel_minion: 1.7, skel_rogue: 1.72, skel_warrior: 1.75 };
+const CHARACTERS: CharacterName[] = ['player', 'skel_minion', 'skel_rogue', 'skel_warrior', 'mage', 'barbarian', 'rogue'];
+/**
+ * Height in meters of each model's bounding box (before a monster's own scale): the hat and
+ * staff count, so the witch and brute boxes are taller than their bodies.
+ */
+export const HEIGHT: Record<CharacterName, number> = {
+  player: 1.78,
+  skel_minion: 1.7,
+  skel_rogue: 1.72,
+  skel_warrior: 1.75,
+  mage: 2.15,
+  barbarian: 1.95,
+  rogue: 1.75,
+};
 
 interface Template {
   scene: THREE.Group;
@@ -110,7 +121,18 @@ export class Models {
     let m = this.materials.get(name);
     if (m) return m;
     const map = this.textures.get(name) ?? null;
-    if (name === 'Glow') {
+    if (name.startsWith('flat:')) {
+      // the procedural monsters (spider, rabbit): plain colours, lit like everything else
+      const color = parseInt(name.slice(5), 16);
+      const p = this.preset!;
+      m =
+        p.material === 'standard'
+          ? new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0 })
+          : p.material === 'phong'
+            ? new THREE.MeshPhongMaterial({ color, shininess: 6, specular: 0x111111 })
+            : new THREE.MeshLambertMaterial({ color });
+      patchMazeMaterial(m, this.mask);
+    } else if (name === 'Glow') {
       // skeleton eyes: glow in the dark (tinted per monster at clone time)
       m = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
     } else {
@@ -152,8 +174,36 @@ export class Models {
     return obj;
   }
 
+  /** Track a procedural body so it gets preset-matching materials now and on every preset change. */
+  adopt(obj: THREE.Object3D): void {
+    obj.traverse((c) => {
+      const mesh = c as THREE.Mesh;
+      if (mesh.isMesh && !mesh.userData.ownMaterial && typeof mesh.userData.matName === 'string') {
+        (mesh.material as THREE.Material).dispose();
+        mesh.material = this.material(mesh.userData.matName);
+      }
+    });
+    this.live.add(obj);
+  }
+
+  /** Two glowing eyes on a character without them (the witch, mummy and brute). */
+  eyes(obj: THREE.Object3D, color: number, spread = 0.2): void {
+    const head = Models.bone(obj, 'head');
+    if (!head) return;
+    const geo = new THREE.SphereGeometry(0.075, 8, 6);
+    const mat = new THREE.MeshBasicMaterial({ color, fog: false });
+    for (const s of [-1, 1]) {
+      const e = new THREE.Mesh(geo, mat);
+      e.position.set(s * spread, 0.36, 0.5);
+      e.scale.set(1, 0.7, 0.5);
+      e.userData.ownMaterial = true;
+      e.frustumCulled = false;
+      head.add(e);
+    }
+  }
+
   /** Give a character its own tinted copy of the shared materials (the pale-stone Warden). */
-  tint(obj: THREE.Object3D, color: number): void {
+  tint(obj: THREE.Object3D, color: number, opts: { bandages?: boolean } = {}): void {
     const c3 = new THREE.Color(color);
     obj.traverse((c) => {
       const mesh = c as THREE.Mesh;
@@ -161,7 +211,7 @@ export class Models {
       const src = this.material(mesh.userData.matName as string) as THREE.MeshLambertMaterial;
       const m = src.clone();
       m.color.multiply(c3);
-      patchMazeMaterial(m, this.mask);
+      patchMazeMaterial(m, this.mask, { bandages: opts.bandages });
       mesh.material = m;
       mesh.userData.ownMaterial = true;
     });

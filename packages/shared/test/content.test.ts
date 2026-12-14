@@ -152,8 +152,8 @@ describe('light and armor', () => {
 });
 
 describe('monsters and difficulty', () => {
-  it('every monster is bigger than the player', () => {
-    for (const m of Object.values(MONSTERS)) expect(m.scale).toBeGreaterThan(1.25);
+  it('every humanoid monster is bigger than the player', () => {
+    for (const m of Object.values(MONSTERS)) if (m.model !== 'spider' && m.model !== 'rabbit') expect(m.scale).toBeGreaterThanOrEqual(1.25);
     expect(MONSTERS.warden.scale).toBeGreaterThan(MONSTERS.knight.scale);
   });
 
