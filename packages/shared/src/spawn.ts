@@ -1,7 +1,7 @@
 import { Rng } from './rng';
 import { bfs, FLAG_ROOM, FLAG_SIGIL, FLAG_VAULT, openings, type Maze } from './maze/grid';
 import type { Floor } from './maze/generate';
-import { ITEMS, type ItemKind } from './content';
+import { ITEMS, TIER_ODDS, type ItemKind, type ItemTier } from './content';
 
 export interface ItemSpawn {
   cell: number;
@@ -9,15 +9,40 @@ export interface ItemSpawn {
 }
 
 const LOOSE: ItemKind[] = (Object.keys(ITEMS) as ItemKind[]).filter((k) => ITEMS[k].weight > 0);
+const TIERS: ItemTier[] = ['common', 'uncommon', 'rare'];
 
-export function rollItem(rng: Rng): ItemKind {
-  const total = LOOSE.reduce((s, k) => s + ITEMS[k].weight, 0);
+export interface RollOptions {
+  /** Rare odds in % (10 normally, 7 on Hard and Hardcore, §9.7). */
+  rare?: number;
+  /** Lowest tier allowed (Cache Nooks give Uncommon or better). */
+  minTier?: ItemTier;
+  /** Kinds that must not come out (a second satchel, for example). */
+  exclude?: readonly ItemKind[];
+}
+
+/** §9.7: pick a tier (Common 60 / Uncommon 30 / Rare 10), then an item by weight within it. */
+export function rollTier(rng: Rng, o: RollOptions = {}): ItemTier {
+  const min = TIERS.indexOf(o.minTier ?? 'common');
+  const odds = TIERS.map((t, i) => (i < min ? 0 : t === 'rare' ? (o.rare ?? TIER_ODDS.rare) : TIER_ODDS[t]));
+  let r = rng.next() * odds.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < TIERS.length; i++) {
+    r -= odds[i];
+    if (r <= 0 && odds[i] > 0) return TIERS[i];
+  }
+  return TIERS[TIERS.length - 1];
+}
+
+export function rollItem(rng: Rng, o: RollOptions = {}): ItemKind {
+  const tier = rollTier(rng, o);
+  let pool = LOOSE.filter((k) => ITEMS[k].tier === tier && !o.exclude?.includes(k));
+  if (!pool.length) pool = LOOSE.filter((k) => !o.exclude?.includes(k));
+  const total = pool.reduce((s, k) => s + ITEMS[k].weight, 0);
   let r = rng.next() * total;
-  for (const k of LOOSE) {
+  for (const k of pool) {
     r -= ITEMS[k].weight;
     if (r <= 0) return k;
   }
-  return LOOSE[0];
+  return pool[0];
 }
 
 /** Cells where loose items may lie: never on sigils, in the altar chamber or in vaults (§9.7). */
@@ -44,21 +69,58 @@ function weightedPick(m: Maze, rng: Rng, cells: number[]): number {
 
 /**
  * Loose items for a new floor. The first is always a Baseball Bat a few steps from the start,
- * so nobody has to fight with bare fists for long.
+ * so nobody has to fight with bare fists for long, and every floor has at least one spare Torch
+ * and one pair of Night Goggles somewhere further out.
  */
-export function placeItems(floor: Floor, seed: number, count: number, taken = new Set<number>()): ItemSpawn[] {
+export function placeItems(floor: Floor, seed: number, count: number, taken = new Set<number>(), o: RollOptions = {}): ItemSpawn[] {
   const m = floor.maze;
   const rng = new Rng(seed);
   const fromSpawn = bfs(m, [floor.spawn.y * m.w + floor.spawn.x]);
   const out: ItemSpawn[] = [];
-  const near = itemCells(m, taken).filter((c) => fromSpawn[c] >= 3 && fromSpawn[c] <= 7);
-  if (near.length) {
-    const c = rng.pick(near);
-    out.push({ cell: c, kind: 'bat' });
+  const place = (kind: ItemKind, ok: (c: number) => boolean) => {
+    const cells = itemCells(m, taken).filter(ok);
+    if (!cells.length) return;
+    const c = rng.pick(cells);
+    out.push({ cell: c, kind });
     taken.add(c);
-  }
-  out.push(...scatterItems(m, rng, count - out.length, taken, (c) => fromSpawn[c] >= 3));
+  };
+  place('bat', (c) => fromSpawn[c] >= 3 && fromSpawn[c] <= 7);
+  place('torch', (c) => fromSpawn[c] >= 6);
+  place('goggles', (c) => fromSpawn[c] >= 8);
+  out.push(...scatterItems(m, rng, count - out.length, taken, (c) => fromSpawn[c] >= 3, o));
   return out;
+}
+
+/** Dead ends that are free (no sigil, room, vault or item): for chests and the Lore Stone. */
+export function deadEnds(m: Maze, taken: Set<number>): number[] {
+  return itemCells(m, taken).filter((c) => openings(m, c % m.w, (c / m.w) | 0) === 1);
+}
+
+/**
+ * Cache Nooks (§4.3): stone chests in dead ends, at least 5 steps from the start.
+ * 2 on Floor 1, one more every two floors.
+ */
+export function placeChests(floor: Floor, seed: number, floorNo: number, taken: Set<number>): number[] {
+  const m = floor.maze;
+  const rng = new Rng(seed);
+  const fromSpawn = bfs(m, [floor.spawn.y * m.w + floor.spawn.x]);
+  const cells = rng.shuffle(deadEnds(m, taken).filter((c) => fromSpawn[c] >= 5));
+  const out = cells.slice(0, 2 + Math.floor((floorNo - 1) / 2));
+  out.forEach((c) => taken.add(c));
+  return out;
+}
+
+/** One Lore Stone per floor, in the farthest-off dead end it can find. */
+export function placeLore(floor: Floor, seed: number, taken: Set<number>): number {
+  const m = floor.maze;
+  const rng = new Rng(seed);
+  const fromSpawn = bfs(m, [floor.spawn.y * m.w + floor.spawn.x]);
+  const cells = deadEnds(m, taken).filter((c) => fromSpawn[c] >= 0);
+  if (!cells.length) return -1;
+  const far = Math.max(...cells.map((c) => fromSpawn[c]));
+  const c = rng.pick(cells.filter((x) => fromSpawn[x] >= far * 0.6));
+  taken.add(c);
+  return c;
 }
 
 /** Items that appear after a Shift ("the labyrinth gives and takes", §9.7). */
@@ -68,6 +130,7 @@ export function scatterItems(
   count: number,
   taken: Set<number>,
   allow: (cell: number) => boolean = () => true,
+  o: RollOptions = {},
 ): ItemSpawn[] {
   const cells = itemCells(m, taken).filter(allow);
   const out: ItemSpawn[] = [];
@@ -76,7 +139,7 @@ export function scatterItems(
     const cell = cells[i];
     cells.splice(i, 1);
     taken.add(cell);
-    out.push({ cell, kind: rollItem(rng) });
+    out.push({ cell, kind: rollItem(rng, o) });
   }
   return out;
 }

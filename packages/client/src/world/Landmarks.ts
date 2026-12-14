@@ -28,8 +28,8 @@ export class Altar {
     this.x = (cx + 0.5) * CELL;
     this.z = (cy + 0.5) * CELL;
     this.group.position.set(this.x, 0, this.z);
-    const stone = stoneMat(preset, mask, 0x8d8478);
-    const dark = stoneMat(preset, mask, 0x4a443d);
+    const stone = stoneMat(preset, mask, 0x8a8c8f);
+    const dark = stoneMat(preset, mask, 0x44464a);
     const geos = [
       new THREE.CylinderGeometry(0.95, 1.05, 0.25, 8).translate(0, 0.125, 0),
       new THREE.CylinderGeometry(0.42, 0.55, 0.75, 8).translate(0, 0.62, 0),
@@ -96,10 +96,10 @@ export class ExitStair {
       new THREE.CircleGeometry(1.25, 24).rotateX(-Math.PI / 2).translate(0, 0.02, 0),
       new THREE.MeshBasicMaterial({ color: 0x000000 }),
     );
-    const rimMat = stoneMat(preset, mask, 0x6f665c);
+    const rimMat = stoneMat(preset, mask, 0x6a6c70);
     const rim = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.12, 6, 24).rotateX(-Math.PI / 2).translate(0, 0.04, 0), rimMat);
     // a few steps spiralling down into the dark
-    const stepMat = stoneMat(preset, mask, 0x5d554c);
+    const stepMat = stoneMat(preset, mask, 0x585a5e);
     const stepGeo = new THREE.BoxGeometry(0.9, 0.06, 0.35);
     for (let i = 0; i < 5; i++) {
       const s = new THREE.Mesh(stepGeo, stepMat);

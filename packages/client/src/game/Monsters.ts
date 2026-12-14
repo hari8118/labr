@@ -17,12 +17,34 @@ import {
   type Maze,
   type MonsterDef,
   type MonsterKind,
+  WARDEN,
   type Rng,
 } from '@ld/shared';
 import { Avatar } from '../entities/Avatar';
 import { Models, type PropName } from '../assets/Models';
 
-type State = 'rise' | 'guard' | 'idle' | 'wander' | 'investigate' | 'chase' | 'attack' | 'stagger' | 'dead';
+type State =
+  | 'rise'
+  | 'guard'
+  | 'idle'
+  | 'wander'
+  | 'investigate'
+  | 'chase'
+  | 'attack'
+  | 'stagger'
+  | 'flee'
+  | 'roar'
+  | 'charge'
+  | 'stunned'
+  | 'retreat'
+  | 'dead';
+
+/** A fire monsters may fear: a burning pool, a flare, the fire stick in the player's hand. */
+export interface FireSpot {
+  x: number;
+  z: number;
+  r: number;
+}
 
 export interface MonsterWorld {
   maze: Maze;
@@ -37,16 +59,19 @@ export interface MonsterWorld {
   camX: number;
   camZ: number;
   viewDistance: number;
+  fires: FireSpot[];
 }
 
 export interface MonsterEvents {
   attackPlayer(m: Monster, damage: number): void;
-  sound(kind: 'growl' | 'rattle' | 'swing' | 'collapse', m: Monster): void;
+  sound(kind: 'growl' | 'rattle' | 'swing' | 'collapse' | 'roar', m: Monster): void;
   died(m: Monster): void;
+  /** The Warden was beaten down (stunned) or killed. */
+  wardenDown?(m: Monster, killed: boolean): void;
 }
 
-const ATTACK_CLIP: Record<MonsterKind, string> = { crawler: 'chop', stalker: 'slice', knight: 'heavyChop' };
-const WEAPON: Record<MonsterKind, PropName> = { crawler: 'skelBlade', stalker: 'skelBlade', knight: 'skelAxe' };
+const ATTACK_CLIP: Record<MonsterKind, string> = { crawler: 'chop', stalker: 'slice', knight: 'heavyChop', warden: 'heavyChop' };
+const WEAPON: Record<MonsterKind, PropName> = { crawler: 'skelBlade', stalker: 'skelBlade', knight: 'skelAxe', warden: 'skelAxe' };
 
 export class Monster {
   readonly def: MonsterDef;
@@ -79,6 +104,21 @@ export class Monster {
   /** Seconds spent far from the player, out of sight (recycled after a while, §11.4). */
   farFor = 0;
   recycled = false;
+  /** Rune Vault guards go back to their post when they lose you (§11.2 Return). */
+  home = -1;
+  homeYaw = 0;
+  /** Running from fire: away from this point. */
+  fleeX = 0;
+  fleeZ = 0;
+  fleeFor = 0;
+  // the Warden (§11.3)
+  canDie = true;
+  chargeCooldown = 4;
+  chargeX = 0;
+  chargeZ = 0;
+  chargeHit = false;
+  stunFor = 0;
+  retreatAfter = false;
 
   constructor(
     readonly id: number,
@@ -91,6 +131,7 @@ export class Monster {
     this.def = MONSTERS[kind];
     const model = models.character(this.def.model, this.def.eyes);
     model.scale.multiplyScalar(this.def.scale);
+    if (this.def.tint !== undefined) models.tint(model, this.def.tint);
     this.avatar = new Avatar(model, models.clips);
     const hand = Models.bone(model, 'handslotr');
     if (hand) hand.add(models.prop(WEAPON[kind]));
@@ -140,6 +181,10 @@ export class Monsters {
       m.hp = m.maxHp = m.def.health * 2;
       m.avatar.model.scale.multiplyScalar(1.08);
     }
+    if (opts.guard) {
+      m.home = cell;
+      m.homeYaw = m.yaw;
+    }
     if (opts.rise) {
       m.set('rise');
       m.avatar.play('rise', { once: true, fade: 0 });
@@ -183,6 +228,7 @@ export class Monsters {
     if (!m.alive) return false;
     const dmg = afterWeakness(m.def, amount, type);
     m.hp -= dmg;
+    if (m.kind === 'warden') return this.damageWarden(m, type);
     if (m.hp <= 0) {
       this.kill(m);
       return true;
@@ -203,6 +249,36 @@ export class Monsters {
       }
     }
     return false;
+  }
+
+  /** §11.3: the Warden shrugs off knockback; grenades stun it, fire makes it back off, 0 HP stuns it for 15 s (Floors 3–5). */
+  private damageWarden(m: Monster, type: DamageType): boolean {
+    m.lastSeen = -99;
+    if (m.hp <= 0) {
+      if (m.canDie) {
+        this.kill(m);
+        this.events.wardenDown?.(m, true);
+        return true;
+      }
+      m.hp = 0;
+      this.stun(m, WARDEN.stunSeconds, true);
+      this.events.wardenDown?.(m, false);
+      return false;
+    }
+    if (m.state === 'stunned') return false;
+    if (type === 'explosive') this.stun(m, WARDEN.grenadeStun, false);
+    else if (type === 'fire' && m.state !== 'charge') {
+      m.fleeFor = WARDEN.fireBackOff;
+      m.set('flee');
+    } else if (m.state === 'guard' || m.state === 'idle' || m.state === 'wander' || m.state === 'investigate') m.set('chase');
+    return false;
+  }
+
+  private stun(m: Monster, seconds: number, retreat: boolean): void {
+    m.stunFor = seconds;
+    m.retreatAfter = retreat;
+    m.set('stunned');
+    m.avatar.play('sitDown', { once: true, fade: 0.15, restart: true });
   }
 
   ignite(m: Monster, dps: number, seconds: number): void {
@@ -238,9 +314,10 @@ export class Monsters {
 
   /** A noise the monsters may hear (§8.2): `field` = steps from the noise to every cell. */
   hear(field: Int32Array, radius: number, goal: number, maze: Maze): void {
-    const steps = radius / CELL;
     for (const m of this.list) {
       if (m.state !== 'idle' && m.state !== 'wander' && m.state !== 'investigate') continue;
+      // the Warden hunts by sound (§11.3): it hears much farther than the rest
+      const steps = (m.kind === 'warden' ? Math.max(radius, WARDEN.hearRange) : radius) / CELL;
       const d = field[m.cellY * maze.w + m.cellX];
       if (d < 0 || d > steps) continue;
       this.setGoal(m, goal, maze);
@@ -273,15 +350,31 @@ export class Monsters {
         m.burn -= dt;
         m.hp -= m.burnDps * dt;
         if (m.hp <= 0) {
-          this.kill(m);
-          continue;
+          if (m.kind === 'warden') this.damageWarden(m, 'fire');
+          else {
+            this.kill(m);
+            continue;
+          }
         }
       }
       if (m.cooldown > 0) m.cooldown -= dt;
+      if (m.chargeCooldown > 0) m.chargeCooldown -= dt;
+      // fire-fearing monsters back away from flames (§11.2 Flee)
+      if (m.def.fearsFire && m.state !== 'flee' && m.state !== 'rise' && m.state !== 'attack') {
+        for (const f of w.fires) {
+          if (Math.hypot(f.x - m.x, f.z - m.z) < f.r + 1.5) {
+            m.fleeX = f.x;
+            m.fleeZ = f.z;
+            m.fleeFor = 3;
+            m.set('flee');
+            break;
+          }
+        }
+      }
       // far, unseen monsters are recycled to free the slot for one nearer the action (§11.4)
       const steps = w.playerDist[m.cellY * maze.w + m.cellX];
       const remote = steps < 0 || steps > MONSTER_RULES.recycleSteps;
-      m.farFor = remote && !m.elite && m.state !== 'guard' && m.state !== 'chase' ? m.farFor + dt : 0;
+      m.farFor = remote && !m.elite && m.kind !== 'warden' && m.state !== 'guard' && m.state !== 'chase' ? m.farFor + dt : 0;
       if (m.farFor >= MONSTER_RULES.recycleAfter) {
         m.recycled = true;
         continue;
@@ -322,7 +415,17 @@ export class Monsters {
 
   private think(m: Monster, w: MonsterWorld, rng: Rng): void {
     const maze = w.maze;
-    if (m.state === 'rise' || m.state === 'stagger' || m.state === 'attack') return;
+    if (m.state === 'rise' || m.state === 'stagger' || m.state === 'attack' || m.state === 'flee') return;
+    if (m.state === 'roar' || m.state === 'charge' || m.state === 'stunned') return;
+    if (m.state === 'retreat') {
+      if (m.cellY * maze.w + m.cellX === m.goal || m.stateTime > 30) {
+        // back in its lair: healed, and listening again
+        m.hp = m.maxHp;
+        m.set('idle');
+        m.goal = -1;
+      }
+      return;
+    }
     const sees = this.canSee(m, w);
     if (sees) m.lastSeen = w.time;
     const d = Math.hypot(w.px - m.x, w.pz - m.z);
@@ -344,14 +447,27 @@ export class Monsters {
         m.set('wander');
         m.goal = -1;
       } else if (w.time - m.lastSeen > 7) {
-        // lost the trail: search where the player was last
-        this.setGoal(m, Math.floor(w.pz / CELL) * maze.w + Math.floor(w.px / CELL), maze);
+        // lost the trail: a guard goes back to its post, the rest search where the player was last
+        this.setGoal(m, m.home >= 0 ? m.home : Math.floor(w.pz / CELL) * maze.w + Math.floor(w.px / CELL), maze);
         m.set('investigate');
+      } else if (m.kind === 'warden' && sees && m.chargeCooldown <= 0) {
+        // §11.3: a 1 s roar, then a 7 m/s charge for 2 s
+        const d = Math.hypot(w.px - m.x, w.pz - m.z);
+        if (d >= WARDEN.charge.minDist && d <= WARDEN.charge.maxDist) {
+          m.set('roar');
+          m.avatar.play('taunt', { once: true, fade: 0.1, restart: true, timeScale: m.avatar.duration('taunt') / WARDEN.charge.roar });
+          this.events.sound('roar', m);
+        }
       }
       return;
     }
     if (m.state === 'investigate') {
-      if (m.goal < 0 || m.cellY * maze.w + m.cellX === m.goal || m.stateTime > 25) {
+      const arrived = m.goal >= 0 && m.cellY * maze.w + m.cellX === m.goal;
+      if (arrived && m.home >= 0 && m.goal === m.home) {
+        m.yaw = m.homeYaw;
+        m.set('guard');
+        m.avatar.play('idleCombat');
+      } else if (m.goal < 0 || arrived || m.stateTime > 25) {
         m.set('idle');
         m.goal = -1;
       }
@@ -414,6 +530,78 @@ export class Monsters {
         break;
       case 'stagger':
         if (m.stateTime > 0.45) m.set('chase');
+        break;
+      case 'flee': {
+        // back away from the fire, then come back for you
+        const ax = m.x - m.fleeX;
+        const az = m.z - m.fleeZ;
+        const al = Math.hypot(ax, az) || 1;
+        tx = m.x + (ax / al) * 2;
+        tz = m.z + (az / al) * 2;
+        speed = m.def.chaseSpeed * 0.8;
+        m.fleeFor -= dt;
+        if (m.fleeFor <= 0) m.set('chase');
+        break;
+      }
+      case 'roar':
+        m.yaw = turn(m.yaw, Math.atan2(-dx, -dz), dt * 5);
+        if (m.stateTime >= WARDEN.charge.roar) {
+          m.set('charge');
+          m.chargeX = dx / (dist || 1);
+          m.chargeZ = dz / (dist || 1);
+          m.chargeHit = false;
+          m.yaw = Math.atan2(-m.chargeX, -m.chargeZ);
+          m.avatar.play('run', { fade: 0.1, timeScale: 1.6 });
+        }
+        break;
+      case 'charge': {
+        const step = WARDEN.charge.speed * dt;
+        const bx = m.x;
+        const bz = m.z;
+        m.x += m.chargeX * step;
+        m.z += m.chargeZ * step;
+        const p0 = { x: m.x, z: m.z };
+        resolveCircle(maze, p0, m.def.radius);
+        const blocked = Math.hypot(p0.x - m.x, p0.z - m.z) > step * 0.6;
+        m.x = p0.x;
+        m.z = p0.z;
+        m.moveSpeed = Math.hypot(m.x - bx, m.z - bz) / Math.max(dt, 1e-4);
+        if (!m.chargeHit && w.playerAlive && dist <= m.def.reach) {
+          m.chargeHit = true;
+          this.events.attackPlayer(m, m.def.damage);
+        }
+        if (m.chargeHit || blocked || m.stateTime >= WARDEN.charge.seconds) {
+          m.chargeCooldown = WARDEN.charge.every;
+          // slamming into a wall leaves it dazed for a moment: your chance to hit back
+          if (blocked && !m.chargeHit) this.stun(m, 1.6, false);
+          else m.set('chase');
+        }
+        return;
+      }
+      case 'stunned':
+        m.stunFor -= dt;
+        if (m.stateTime > m.avatar.duration('sitDown') * 0.95) m.avatar.play('sitIdle', { fade: 0.2 });
+        if (m.stunFor <= 0) {
+          m.avatar.play('sitUp', { once: true, fade: 0.15, restart: true });
+          if (m.retreatAfter) {
+            // back to a far corner to heal, then it hunts again (§11.3)
+            m.retreatAfter = false;
+            m.hp = Math.max(m.hp, m.maxHp * 0.3);
+            let far = -1;
+            let best = -1;
+            for (let i = 0; i < w.playerDist.length; i++) if (w.playerDist[i] > best && !(maze.flags[i] & FLAG_ROOM)) (best = w.playerDist[i]), (far = i);
+            if (far >= 0) this.setGoal(m, far, maze);
+            m.set('retreat');
+          } else m.set('chase');
+        }
+        break;
+      case 'retreat':
+        if (m.stateTime < 1) break;
+        if (m.goal >= 0 && this.steer(m, m.goalDist, maze, this.tmp)) {
+          tx = this.tmp.x;
+          tz = this.tmp.z;
+          speed = m.def.chaseSpeed;
+        }
         break;
       case 'chase': {
         if (!w.playerAlive) break;
@@ -508,11 +696,15 @@ export class Monsters {
     const near = Math.hypot(m.x - w.camX, m.z - w.camZ) < w.viewDistance + 2;
     root.visible = near;
     const speed = m.moveSpeed;
-    if (m.state === 'chase' || m.state === 'wander' || m.state === 'investigate' || m.state === 'idle') {
+    const moving = m.state === 'chase' || m.state === 'wander' || m.state === 'investigate' || m.state === 'idle' || m.state === 'flee' || m.state === 'retreat';
+    if (moving) {
+      // bigger bodies take longer strides: slow the clip by the model scale
+      const k = 1 / Math.sqrt(m.def.scale);
+      const big = m.kind === 'knight' || m.kind === 'warden';
       if (speed < 0.1) m.avatar.play(m.state === 'chase' ? 'idleCombat' : 'idle');
-      else if (m.state === 'chase' && m.kind !== 'knight') m.avatar.play('runSkel', { timeScale: speed / 4.2 });
-      else if (m.state === 'chase') m.avatar.play('walk', { timeScale: speed / 2.2 });
-      else m.avatar.play('shamble', { timeScale: speed / 1.25 });
+      else if ((m.state === 'chase' || m.state === 'flee') && !big) m.avatar.play('runSkel', { timeScale: (speed / 4.2) * k });
+      else if (m.state === 'chase' || m.state === 'flee' || m.state === 'retreat') m.avatar.play('walk', { timeScale: (speed / 2.2) * k });
+      else m.avatar.play('shamble', { timeScale: (speed / 1.25) * k });
       if (speed > 0.1 && near) {
         m.stepTimer -= dt * speed;
         if (m.stepTimer <= 0) {

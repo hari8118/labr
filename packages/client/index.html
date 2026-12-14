@@ -14,6 +14,7 @@
     <div id="touch"></div>
     <div id="joy-base"><div id="joy-knob"></div></div>
 
+    <div id="nv"></div>
     <div id="vignette"></div>
     <div id="hurt"></div>
     <div id="dmg-dir"></div>
@@ -22,6 +23,7 @@
         <div id="hp" class="bar"><div id="hp-fill" class="fill"></div><span id="hp-text"></span></div>
         <div id="stamina" class="bar"><div id="stamina-fill" class="fill"></div><span id="stamina-label"></span></div>
         <div id="torchbar" class="bar thin"><div id="torch-fill" class="fill"></div></div>
+        <div id="armorbar" class="bar thin hidden"><div id="armor-fill" class="fill"></div></div>
         <pre id="stats"></pre>
       </div>
       <div id="top">
@@ -29,14 +31,15 @@
         <div id="objective"></div>
       </div>
       <div id="shift-big" class="hidden"></div>
+      <div id="boss" class="hidden"><span>THE WARDEN</span><div class="bar"><div id="boss-fill" class="fill"></div></div></div>
       <div id="guide" class="hidden"><i>⬆</i><span>Nearest sigil</span></div>
       <canvas id="minimap"></canvas>
       <button id="btn-settings" class="hud-btn" aria-label="Settings">⚙</button>
       <div id="slots">
         <button class="slot weapon" data-slot="w"><span class="icon"></span><span class="pips hidden"><i></i><i></i><i></i><i></i><i></i></span></button>
-        <button class="slot" data-slot="0"><span class="icon"></span><span class="sub"></span></button>
-        <button class="slot" data-slot="1"><span class="icon"></span><span class="sub"></span></button>
-        <button class="slot" data-slot="2"><span class="icon"></span><span class="sub"></span></button>
+        <button class="slot" data-slot="0"><span class="icon"></span><span class="sub"></span><span class="charge hidden"><i></i></span></button>
+        <button class="slot" data-slot="1"><span class="icon"></span><span class="sub"></span><span class="charge hidden"><i></i></span></button>
+        <button class="slot" data-slot="2"><span class="icon"></span><span class="sub"></span><span class="charge hidden"><i></i></span></button>
       </div>
       <button id="btn-use" class="hud-btn hidden" aria-label="Interact"><span></span></button>
       <button id="btn-attack" class="hud-btn" aria-label="Attack (hold for a heavy attack)">⚔</button>
@@ -44,14 +47,17 @@
       <div id="throw-cancel" class="hidden">✖<span>Cancel</span></div>
       <button id="btn-camera" class="hud-btn" aria-label="Switch camera">FPP</button>
       <button id="btn-sprint" class="hud-btn" aria-label="Sprint toggle">🏃</button>
+      <button id="btn-crouch" class="hud-btn" aria-label="Crouch toggle">⬇</button>
+      <div id="tip"></div>
     </div>
     <div id="banner"><div class="big"></div><div class="small"></div></div>
     <div id="fade"></div>
 
     <div id="dead" class="overlay panel hidden">
       <div class="panel-inner center">
-        <h2>You were lost in the labyrinth</h2>
+        <h2 id="dead-title">You were lost in the labyrinth</h2>
         <p id="dead-info" class="small"></p>
+        <div id="dead-stats" class="stats"></div>
         <div class="buttons center">
           <button id="btn-menu">Main menu</button>
           <button id="btn-retry" class="primary">Try again</button>
@@ -64,9 +70,86 @@
         <h1>LABYRINTH<br /><span>DUNGEON</span></h1>
         <p class="sub">The Stone Catacombs</p>
         <p class="tap" id="tap">Loading…</p>
-        <p class="hint">Find 3 Rune Stones · place them on the Altar · reach the stairway down<br />When the bell tolls, the walls move: stand on a blue sigil or be crushed</p>
-        <p class="hint">Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ tap to attack, hold for a heavy blow · 💣 hold to aim, release to throw · tap a slot to use it, hold to drop · tap the map to enlarge it</p>
+        <div id="menu" class="menu hidden">
+          <button id="m-continue" class="primary hidden">Continue</button>
+          <button id="m-new" class="primary">New run</button>
+          <button id="m-how">How to play</button>
+          <button id="m-records">Records</button>
+          <button id="m-settings">Settings</button>
+        </div>
         <p id="version" class="version"></p>
+      </div>
+    </div>
+
+    <div id="newrun" class="overlay panel hidden">
+      <div class="panel-inner">
+        <h2>New run</h2>
+        <h3>Difficulty</h3>
+        <div id="diff-list" class="choice"></div>
+        <p id="diff-info" class="small"></p>
+        <h3>Starting kit</h3>
+        <div id="kit-list" class="choice"></div>
+        <p id="kit-info" class="small"></p>
+        <div class="buttons">
+          <button id="nr-back">Back</button>
+          <button id="nr-start" class="primary">Enter the labyrinth</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="how" class="overlay panel hidden">
+      <div class="panel-inner text">
+        <h2>How to play</h2>
+        <h3>Goal</h3>
+        <p>Find the 3 ◆ Rune Stones (in dead ends), place them on the altar in the middle of the floor (gold on the map), then reach the stairway down (green light) after the next Shift. Clear Floor 6 to escape.</p>
+        <h3>The Shift</h3>
+        <p>Every few minutes the walls move. When the bell tolls you have 30 seconds: stand on a glowing blue sigil or be crushed. From Floor 3 some sigils are cracked: they flicker and go dark at the last moment. Skeletons caught off a sigil are crushed too.</p>
+        <h3>Light</h3>
+        <p>Your torch lights about 9 m and burns for 3 minutes. Without light you see almost nothing. The 🔥 Fire Stick lights much farther (14 m) and burns skeletons. 🥽 Night Goggles show the dark in green but put the torch away. 🕯 Torches and ✨ Flint relight you. 🎇 Flares light an area for 30 s.</p>
+        <h3>Controls</h3>
+        <p>Left thumb: move (push past the ring to sprint) · Right side: look · ⚔ tap to attack, hold for a heavy blow · 💣 hold to aim, release to throw · ⬇ crouch (quiet) · tap a slot to use it, hold to drop · tap the map to enlarge it · 📷 FPP/TPP (hold to swap shoulder).</p>
+        <h3>Items</h3>
+        <p>🏏 Bat and 🗡 Sword · ✚ Medkit and 🌿 Herbs heal · 💣 Grenades blow holes in walls · 🖍 Chalk marks walls · 🧭 Compass points the way · 📜 Map Scroll reveals the map · 🧥 Vest and 🛡 Shield protect you · 🎒 Satchel adds 2 slots · 🕊 Phoenix Feather brings you back once. Glints show rarity: white, green, violet. Stone chests in dead ends hold better items.</p>
+        <h3>Dangers</h3>
+        <p>Skeletons are bigger than you and hunt by sight and sound: sprinting is loud, crouching is quiet. Traps: darker floor plates (spikes, darts), fire grates that breathe flame, and cracked ceilings that drop rocks (watch for dust). From Floor 3 the Warden wakes. It hunts by sound and cannot die until the last floor.</p>
+        <div class="buttons"><button id="how-close" class="primary">Close</button></div>
+      </div>
+    </div>
+
+    <div id="records" class="overlay panel hidden">
+      <div class="panel-inner text">
+        <h2>Records</h2>
+        <div id="records-body" class="stats"></div>
+        <h3>Lore Stones</h3>
+        <div id="lore-body"></div>
+        <div class="buttons"><button id="records-close" class="primary">Close</button></div>
+      </div>
+    </div>
+
+    <div id="rest" class="overlay panel hidden">
+      <div class="panel-inner">
+        <h2>Rest Chamber</h2>
+        <p id="rest-info" class="small"></p>
+        <h3>Swap Shrine</h3>
+        <p class="small">Offer 2 items from your backpack for 1 random item of a higher tier.</p>
+        <div id="shrine-slots" class="choice"></div>
+        <p id="shrine-result" class="small"></p>
+        <div class="buttons">
+          <button id="shrine-offer" disabled>Offer 2 items</button>
+          <button id="rest-go" class="primary">Descend</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="victory" class="overlay panel hidden">
+      <div class="panel-inner center">
+        <h2>You escaped the catacombs</h2>
+        <p class="small">The last stair leads out under the open sky. The labyrinth will move without you now… unless you go back down.</p>
+        <div id="victory-stats" class="stats"></div>
+        <div class="buttons center">
+          <button id="v-menu">Main menu</button>
+          <button id="v-endless" class="primary">Keep descending (Endless)</button>
+        </div>
       </div>
     </div>
 
@@ -75,7 +158,7 @@
         <h2>Settings</h2>
         <div id="settings-body"></div>
         <div class="buttons">
-          <button id="btn-leave">Leave</button>
+          <button id="btn-leave">Leave run</button>
           <button id="btn-newmaze">Restart floor</button>
           <button id="btn-voice">Voice test</button>
           <button id="btn-close" class="primary">Resume</button>
@@ -96,7 +179,7 @@
     </div>
 
     <div id="toast"></div>
-    <div id="rotate" class="overlay"><p>↻ Turn your phone sideways</p></div>
+    <div id="rotate" class="overlay"><p>↻ Turn your device sideways</p></div>
     <div id="unsupported" class="overlay hidden">
       <p>This device can't run the game: WebGL2 is not available.<br />Update “Android System WebView” and Chrome from the Play Store, then try again.</p>
     </div>

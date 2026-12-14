@@ -58,6 +58,59 @@ export class ItemArt {
     this.geos.set('rune', [
       { geo: new THREE.OctahedronGeometry(0.15, 0).scale(1, 1.4, 1).translate(0, 0.21, 0), color: 0x7d8aa6, emissive: 0x2050ff },
     ]);
+    // ---- new items: simple shapes, sized like the real thing ----
+    this.geos.set('flare', [
+      { geo: cyl(0.03, 0.03, 0.28, 0), color: 0xb0201a },
+      { geo: cyl(0.032, 0.032, 0.05, 0.28), color: 0xe8e0d0 },
+      { geo: cyl(0.012, 0.012, 0.04, 0.33), color: 0xff6040, emissive: 0xc02010 },
+    ]);
+    this.geos.set('flint', [
+      { geo: new THREE.DodecahedronGeometry(0.08, 0).scale(1.2, 0.7, 0.9).translate(0, 0.06, 0), color: 0x6e6f73 },
+      { geo: box(0.16, 0.025, 0.04, 0.12, 0.02, 0.05), color: 0xb8bcc4 },
+    ]);
+    const lens = (x: number) => new THREE.CylinderGeometry(0.045, 0.05, 0.06, 12).rotateX(Math.PI / 2).translate(x, 0.06, 0);
+    this.geos.set('goggles', [
+      { geo: mergeGeometries([lens(-0.055), lens(0.055)])!, color: 0x2a2e2a },
+      { geo: mergeGeometries([new THREE.CircleGeometry(0.038, 12).translate(-0.055, 0.06, 0.031), new THREE.CircleGeometry(0.038, 12).translate(0.055, 0.06, 0.031)])!, color: 0x2a8a3a, emissive: 0x1a9a2a },
+      { geo: new THREE.TorusGeometry(0.1, 0.01, 4, 16, Math.PI).rotateX(Math.PI / 2).translate(0, 0.06, -0.02), color: 0x1a1a1a },
+    ]);
+    this.geos.set('chalk', [
+      { geo: cyl(0.014, 0.014, 0.1, 0, 6).rotateZ(Math.PI / 2).translate(0, 0.015, 0), color: 0xf2efe6, emissive: 0x303030 },
+      { geo: cyl(0.014, 0.014, 0.1, 0, 6).rotateZ(Math.PI / 2).rotateY(0.6).translate(0.02, 0.015, 0.04), color: 0xf2efe6, emissive: 0x303030 },
+    ]);
+    this.geos.set('compass', [
+      { geo: cyl(0.07, 0.07, 0.025, 0, 16), color: 0xa88a3a },
+      { geo: new THREE.CircleGeometry(0.058, 16).rotateX(-Math.PI / 2).translate(0, 0.026, 0), color: 0xe8e0c8 },
+      { geo: new THREE.ConeGeometry(0.012, 0.09, 4).rotateX(-Math.PI / 2).scale(1, 0.3, 1).translate(0, 0.03, 0), color: 0xc0201c, emissive: 0x400808 },
+    ]);
+    this.geos.set('mapscroll', [
+      { geo: cyl(0.035, 0.035, 0.26, 0, 10).rotateZ(Math.PI / 2).translate(0.13, 0.035, 0), color: 0xd8c8a0 },
+      { geo: cyl(0.012, 0.012, 0.3, 0, 6).rotateZ(Math.PI / 2).translate(0.15, 0.035, 0), color: 0x5a3b22 },
+      { geo: cyl(0.037, 0.037, 0.02, 0, 10).rotateZ(Math.PI / 2).translate(0.01, 0.035, 0), color: 0x8a2a1a },
+    ]);
+    this.geos.set('satchel', [
+      { geo: box(0.3, 0.22, 0.14, 0, 0.11, 0), color: 0x6a4428 },
+      { geo: box(0.31, 0.1, 0.15, 0, 0.18, 0.005), color: 0x553620 },
+      { geo: box(0.04, 0.05, 0.02, 0, 0.13, 0.08), color: 0xb89a4a },
+    ]);
+    this.geos.set('vest', [
+      { geo: box(0.42, 0.06, 0.34, 0, 0.03, 0), color: 0x6a4a30 },
+      { geo: box(0.12, 0.065, 0.34, 0, 0.032, 0.0), color: 0x4a3220 },
+      { geo: box(0.36, 0.066, 0.02, 0, 0.033, -0.1), color: 0x3a2618 },
+    ]);
+    this.geos.set('shield', [
+      { geo: cyl(0.34, 0.34, 0.04, 0, 20), color: 0x7a5530 },
+      { geo: new THREE.TorusGeometry(0.34, 0.022, 4, 24).rotateX(Math.PI / 2).translate(0, 0.02, 0), color: 0x6a6c70 },
+      { geo: new THREE.SphereGeometry(0.07, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.04, 0), color: 0x8a8c90 },
+    ]);
+    this.geos.set('phoenix', [
+      { geo: new THREE.ConeGeometry(0.04, 0.34, 6).scale(1, 1, 0.25).rotateZ(Math.PI / 2).translate(0.17, 0.03, 0), color: 0xff6a1a, emissive: 0xc03a08 },
+      { geo: cyl(0.006, 0.006, 0.36, 0, 4).rotateZ(Math.PI / 2).translate(0.18, 0.035, 0), color: 0xffd080, emissive: 0x806020 },
+    ]);
+    this.geos.set('lore', [
+      { geo: box(0.3, 0.42, 0.08, 0, 0.21, 0), color: 0x6e7074 },
+      { geo: box(0.16, 0.2, 0.01, 0, 0.24, 0.045), color: 0x7aa0ff, emissive: 0x2a50c0 },
+    ]);
     this.geos.set('fist', [
       { geo: box(0.1, 0.1, 0.12, 0, 0.05, 0), color: 0x3b2c22 },
       { geo: box(0.11, 0.11, 0.24, 0, 0.05, 0.16), color: 0x3a2318 },
@@ -122,6 +175,22 @@ export class ItemArt {
       mesh.material = m;
     });
     return obj;
+  }
+
+  /** A stone chest for the Cache Nooks (§4.3): a base and a lid that opens (child named "lid"). */
+  chest(): THREE.Group {
+    const g = new THREE.Group();
+    const stone = this.mat(0x5d5f63, undefined, false);
+    const band = this.mat(0x8a6a3a, undefined, false);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.7).translate(0, 0.275, 0), stone);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.08, 0.74).translate(0, 0.5, 0), band);
+    const lid = new THREE.Group();
+    lid.name = 'lid';
+    lid.position.set(0, 0.55, -0.35);
+    lid.add(new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.18, 0.72).translate(0, 0.09, 0.36), stone));
+    lid.add(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.05).translate(0, 0.02, 0.73), band));
+    g.add(base, trim, lid);
+    return g;
   }
 
   /** Forget a mesh made by mesh() (its KayKit props no longer need material updates). */

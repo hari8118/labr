@@ -18,6 +18,7 @@ export class PlayerAvatar {
   /** A one-shot animation (attack, hit, pickup) is playing; locomotion waits. */
   private lock = 0;
   private dead = false;
+  private shield: THREE.Object3D | null = null;
 
   constructor(
     models: Models,
@@ -60,6 +61,24 @@ export class PlayerAvatar {
     this.handR.add(mesh);
   }
 
+  /** A raised Wooden Shield on the left arm (the torch is put away). */
+  setShield(on: boolean): void {
+    if (on === !!this.shield) return;
+    if (on) {
+      const mesh = this.art.mesh('shield');
+      const s = 1 / this.handL.getWorldScale(new THREE.Vector3()).x;
+      mesh.scale.setScalar(s);
+      mesh.rotation.set(0, 0, Math.PI / 2);
+      mesh.position.set(0.1 * s, 0.1 * s, 0);
+      this.handL.add(mesh);
+      this.shield = mesh;
+    } else if (this.shield) {
+      this.art.release(this.shield);
+      this.shield.removeFromParent();
+      this.shield = null;
+    }
+  }
+
   attack(kind: WeaponKind, duration: number, heavy = false): void {
     const clip = kind === 'fists' ? 'punch' : heavy ? 'heavyChop' : 'chop';
     const len = this.avatar.duration(clip);
@@ -84,13 +103,14 @@ export class PlayerAvatar {
     this.avatar.play('idle', { fade: 0.2 });
   }
 
-  update(dt: number, x: number, z: number, yaw: number, speed: number, sprinting: boolean, backwards: boolean): void {
+  update(dt: number, x: number, z: number, yaw: number, speed: number, sprinting: boolean, backwards: boolean, crouching = false): void {
     const r = this.avatar.root;
     r.position.set(x, 0, z);
     r.rotation.y = yaw + Math.PI; // KayKit faces +Z
     if (!this.dead) {
       if (this.lock > 0) this.lock -= dt;
       else if (speed < 0.3) this.avatar.play('idle');
+      else if (crouching) this.avatar.play('sneak', { timeScale: Math.max(0.5, speed / 1.6) });
       else if (backwards) this.avatar.play('walkBack', { timeScale: speed / 2.4 });
       else if (sprinting) this.avatar.play('run', { timeScale: speed / 5.6 });
       else this.avatar.play('walk', { timeScale: speed / 3.0 });

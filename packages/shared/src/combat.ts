@@ -2,7 +2,9 @@ import {
   GRENADE,
   HEAVY_ATTACK,
   HEFT_REGEN,
+  SHIELD,
   SHIFT,
+  VEST,
   WEAPONS,
   type DamageType,
   type MonsterDef,
@@ -45,8 +47,28 @@ export function grenadeDamage(distance: number): number {
 }
 
 /** Damage for a player caught off a sigil by a Shift (§2: 60% of max health on Normal). */
-export function crushDamage(maxHealth: number): number {
-  return Math.round(maxHealth * SHIFT.crushFraction);
+export function crushDamage(maxHealth: number, fraction: number = SHIFT.crushFraction): number {
+  return Math.round(maxHealth * fraction);
+}
+
+/** Damage after a Leather Vest (−20% while it has points) and a raised shield facing the blow. */
+export function armorDamage(
+  amount: number,
+  o: { vest: number; shield: number; frontal: boolean },
+): { taken: number; vestUsed: number; shieldUsed: number } {
+  let taken = amount;
+  let shieldUsed = 0;
+  let vestUsed = 0;
+  if (o.shield > 0 && o.frontal) {
+    shieldUsed = Math.min(o.shield, taken * SHIELD.block);
+    taken -= shieldUsed;
+  }
+  if (o.vest > 0 && taken > 0) {
+    const cut = taken * VEST.reduce;
+    taken -= cut;
+    vestUsed = Math.min(o.vest, amount);
+  }
+  return { taken, vestUsed, shieldUsed };
 }
 
 /** Stamina regeneration multiplier for the weapon in hand (§8.1). */

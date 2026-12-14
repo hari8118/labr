@@ -40,6 +40,14 @@ const CLIPS = {
   Interact: 'interact',
   Throw: 'throw',
   Use_Item: 'use',
+  // the Warden roars before a charge and sits stunned; crouch-walking; a raised shield; floor clear
+  Taunt: 'taunt',
+  Sit_Floor_Down: 'sitDown',
+  Sit_Floor_Idle: 'sitIdle',
+  Sit_Floor_StandUp: 'sitUp',
+  Walking_C: 'sneak',
+  Blocking: 'blocking',
+  Cheer: 'cheer',
 };
 
 const io = new NodeIO();

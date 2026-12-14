@@ -46,6 +46,11 @@ export class MazeView {
   readonly sconces: SconceInfo[] = [];
   private chunks: Chunk[] = [];
   private sigilMat: THREE.MeshBasicMaterial;
+  private sigils!: THREE.InstancedMesh;
+  private sigilCells: number[] = [];
+  private sigilBase: THREE.Matrix4[] = [];
+  private beamBase: THREE.Matrix4[] = [];
+  private crackedKey = '';
   private beamMat: THREE.MeshBasicMaterial;
   private beams: THREE.InstancedMesh;
   /** Instance slot of every wall edge: (chunk << 16) | index. */
@@ -192,12 +197,17 @@ export class MazeView {
       opacity: 0.4,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      // safe ground glows through the darkness: you can spot a sigil beyond your light
+      fog: false,
     });
     const sigils = new THREE.InstancedMesh(sigilGeo, this.sigilMat, floor.sigils.length);
+    this.sigils = sigils;
+    this.sigilCells = floor.sigils.slice();
     floor.sigils.forEach((c, i) => {
       q.setFromAxisAngle(up, ((c * 2654435761) % 360) * (Math.PI / 180));
       this.tmpM.compose(new THREE.Vector3(((c % m.w) + 0.5) * CELL, 0.03, (Math.floor(c / m.w) + 0.5) * CELL), q, one);
       sigils.setMatrixAt(i, this.tmpM);
+      this.sigilBase.push(this.tmpM.clone());
     });
     sigils.renderOrder = 1;
     this.group.add(sigils);
@@ -212,11 +222,13 @@ export class MazeView {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      fog: false,
     });
     this.beams = new THREE.InstancedMesh(beamGeo, this.beamMat, floor.sigils.length);
     floor.sigils.forEach((c, i) => {
       this.tmpM.makeTranslation(((c % m.w) + 0.5) * CELL, 0, (Math.floor(c / m.w) + 0.5) * CELL);
       this.beams.setMatrixAt(i, this.tmpM);
+      this.beamBase.push(this.tmpM.clone());
     });
     this.beams.visible = false;
     this.beams.renderOrder = 3;
@@ -246,7 +258,7 @@ export class MazeView {
     const stick = new THREE.CylinderGeometry(0.03, 0.025, 0.42, 6).translate(0, 0.17, 0).rotateX(0.35).translate(0, 0, 0.3);
     const head = new THREE.CylinderGeometry(0.055, 0.045, 0.12, 6).translate(0, 0.39, 0).rotateX(0.35).translate(0, 0, 0.3);
     const sconceGeo = mergeGeometries([bracket, stick, head])!;
-    const sconceMat = simpleMaterial(preset, 0x3b2a1c);
+    const sconceMat = simpleMaterial(preset, 0x2e2a26);
     const flameGeo = new THREE.ConeGeometry(0.09, 0.34, 6).translate(0, 0.17, 0);
     const flameMat = new THREE.MeshBasicMaterial({ color: 0xffa040, fog: false });
     const sconceMesh = new THREE.InstancedMesh(sconceGeo, sconceMat, floor.sconces.length);
@@ -310,6 +322,25 @@ export class MazeView {
       this.refreshPillars(this.breaches);
       this.breaches = this.breaches.filter((b) => b.t < 1);
     }
+  }
+
+  /**
+   * Cracked sigils (Floor 3+, §5.2): flicker during the warning, then go dark (hidden) at T − 10 s.
+   * An empty set restores every sigil.
+   */
+  setCracked(cells: Set<number>, dark: boolean, time: number): void {
+    const off = Math.sin(time * 25) > 0.2;
+    const key = `${[...cells].join(',')}|${dark}|${off}`;
+    if (key === this.crackedKey) return;
+    this.crackedKey = key;
+    const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+    this.sigilCells.forEach((c, i) => {
+      const hide = cells.has(c) && (dark || off);
+      this.sigils.setMatrixAt(i, hide ? hidden : this.sigilBase[i]);
+      this.beams.setMatrixAt(i, hide ? hidden : this.beamBase[i]);
+    });
+    this.sigils.instanceMatrix.needsUpdate = true;
+    this.beams.instanceMatrix.needsUpdate = true;
   }
 
   /**

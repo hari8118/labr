@@ -3,17 +3,18 @@
 A co-op survival-horror labyrinth game for Android: a dark stone maze whose walls **shift every 5 minutes**.
 Stand on a glowing crossroads sigil or get crushed. The full design is in [GAME_DESIGN.md](GAME_DESIGN.md).
 
-**Status:** a playable solo prototype of the core loop (most of Phases 0–4 and part of Phase 5; the
-Stone Catacombs look on every floor). What matches the plan and what is missing: [STATUS.md](STATUS.md).
-- the **Shift**: a 5-minute timer (3:00 for the very first one), rumble and bell warnings, walls sink and rise into a new layout, crush pillars in every corridor
-- about **5 safe sigils** per floor (more on bigger floors), always reachable in time (tested on 10,000 layouts per floor)
-- **3 Rune Stones** in far dead-end vaults (one is guarded), the **Rune Altar** in the center, then a **stairway** down after the next Shift
-- **skeleton monsters** that hear, see, chase and hit, and close in on anyone waiting on a sigil when the bell rings; Bone Knights step out of the walls at each Shift
-- items: bat, sword, fire stick (lights the way, can be thrown once to leave a fire), grenade (also breaks walls), medkit, herbs, torch fuel; 3-slot backpack
-- tap to attack, **hold for a heavy blow**; hold the throw button to aim with an arc
-- **Second Wind** once per floor: when downed you have 10 s to use a Medkit or Herbs
-- stamina that matters: below 30% you slow down, at 0 you can't sprint until it is back to 35%
-- first/third-person camera with a KayKit hero, automatic graphics quality, minimap (tap for the full map), procedural sound
+**Status:** the complete solo game of Phases 1–5 (the Stone Catacombs look on every floor). What matches the plan
+and what is missing: [STATUS.md](STATUS.md).
+- **main menu** with Continue (saved at the start of each floor), New run (4 difficulties, 6 starting kits unlocked by depth), How to play, Records
+- the **Shift**: a 5-minute timer (3:00 for the very first one), rumble and bell warnings, walls sink and rise into a new layout, crush pillars in every corridor; from Floor 3 some sigils are cracked and go dark
+- **3 Rune Stones** in far dead-end vaults (one is guarded), the **Rune Altar**, then a **stairway** down after the next Shift; a **Rest Chamber** with a **Swap Shrine** between floors; escape after Floor 6, then Endless
+- **light decides how far you see**: about 4 m in the dark, 9 m with a torch, 14 m with the Fire Stick, 18 m (green) with Night Goggles
+- **skeleton monsters bigger than you** that hear, see, chase, flee fire and guard posts; **the Warden** hunts by sound from Floor 3, and guards the last exit
+- **dungeon traps**: spike plates, dart walls, falling rocks and fire vents, re-set at every Shift (they hurt skeletons too)
+- 19 item kinds in 3 tiers: bat, sword, fire stick, grenade, flare, medkit, herbs, torch, flint, night goggles, chalk, compass, map scroll, satchel, leather vest, wooden shield, phoenix feather, lore stones; stone chests in dead ends
+- tap to attack, **hold for a heavy blow**; hold the throw button to aim with an arc; crouch to sneak
+- stamina that matters, Second Wind once per floor, retries by difficulty
+- first/third-person camera, grey mountain-stone walls, automatic graphics quality, a HUD that scales to every phone and tablet
 
 ## Install the test build on your phone
 1. Open the **Releases** page of this repository on your phone and download `LabyrinthDungeon-dev.apk` from **Dev build** (`dev-latest`).
@@ -28,7 +29,8 @@ Stone Catacombs look on every floor). What matches the plan and what is missing:
 | ⚔ button: tap to attack, hold 0.6 s for a heavy attack | Space or F (hold for heavy) |
 | 💣 / 🔥 button: hold to aim (drag to turn), release to throw, release on ✖ to cancel | G (hold, release) |
 | Blue action button (appears when there is something to do): pick up, swap weapon, place runes, descend | E |
-| Backpack slots: tap to use (medkit, herbs, grenade), hold to drop | 1 2 3 |
+| Backpack slots: tap to use (medkit, goggles, chalk, compass…), hold to drop. Tap a grenade or flare to pick what the throw button throws | 1–5 |
+| ⬇ button: crouch (quiet and harder to see, but slow) | X or Ctrl |
 | 📷 button: FPP / TPP (long-press: swap shoulder) | C |
 | 🏃 button: sprint toggle · ⚙ settings and pause (also the Android Back button) | |
 | Minimap: tap for the full map, tap again to close | |
@@ -38,6 +40,8 @@ Stone Catacombs look on every floor). What matches the plan and what is missing:
 2. Bring them to the **Rune Altar** (gold on the minimap, the room in the middle) and tap **Place runes**.
 3. When the bell tolls, get onto a **glowing blue sigil**. Anyone off a sigil when the walls move takes heavy damage, and skeletons caught there are crushed.
 4. After the next Shift a **green beam** marks the stairway. Reach it and tap **Descend** before the Shift after that.
+5. Watch the floor: darker plates, hissing grates and dusty ceilings are traps. Keep a light: without one you see almost nothing.
+6. From Floor 3 the **Warden** hunts by sound. It can only be stunned until Floor 6, where it guards the way out.
 
 ## Develop
 ```bash

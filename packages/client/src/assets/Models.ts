@@ -94,7 +94,9 @@ export class Models {
     this.live.forEach((o) =>
       o.traverse((c) => {
         const mesh = c as THREE.Mesh;
-        if (mesh.isMesh && !mesh.userData.ownMaterial) mesh.material = this.material(mesh.userData.matName as string);
+        // only the model's own meshes: props attached later (shield, weapon) bring their own materials
+        if (mesh.isMesh && !mesh.userData.ownMaterial && typeof mesh.userData.matName === 'string')
+          mesh.material = this.material(mesh.userData.matName);
       }),
     );
   }
@@ -148,6 +150,21 @@ export class Models {
     });
     this.live.add(obj);
     return obj;
+  }
+
+  /** Give a character its own tinted copy of the shared materials (the pale-stone Warden). */
+  tint(obj: THREE.Object3D, color: number): void {
+    const c3 = new THREE.Color(color);
+    obj.traverse((c) => {
+      const mesh = c as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData.ownMaterial || typeof mesh.userData.matName !== 'string') return;
+      const src = this.material(mesh.userData.matName as string) as THREE.MeshLambertMaterial;
+      const m = src.clone();
+      m.color.multiply(c3);
+      patchMazeMaterial(m, this.mask);
+      mesh.material = m;
+      mesh.userData.ownMaterial = true;
+    });
   }
 
   /** A prop scaled so its longest side is `size` meters (or KayKit units if size is omitted). */

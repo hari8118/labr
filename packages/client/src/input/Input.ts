@@ -24,7 +24,12 @@ export class Input {
   private lookX = 0;
   private lookY = 0;
   private keys = new Set<string>();
-  private readonly R = 56;
+  /** Joystick radius in CSS px; grows with the UI scale on bigger screens (§20.6). */
+  private R = 56;
+
+  setScale(u: number): void {
+    this.R = Math.round(56 * u);
+  }
 
   constructor(
     private layer: HTMLElement,

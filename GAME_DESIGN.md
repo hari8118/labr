@@ -1,5 +1,5 @@
 # LABYRINTH DUNGEON — Final Game Design & Implementation Document
-**Version 1.0 (final draft)** · 12 Dec 2026 · Replaces PLAN.md v1–v3
+**Version 1.1** · 14 Dec 2026 · Replaces PLAN.md v1–v3 · v1.1 adds the play-test changes: grey mountain stone, light decides how far you see (§9.4), night goggles and torches as spawns, monsters bigger than the player (§11.2), dungeon traps (§4.5) and screen scaling for every Android phone and tablet (§20.9)
 Status: this is the baseline the game will be built from. It becomes final once the open decisions in §29 are answered.
 
 | Part | Contents |
@@ -131,6 +131,20 @@ All prefab rooms are **anchors**: they never change during a shift.
 
 ---
 
+### 4.5 Dungeon traps (play-test addition)
+Traps sit in corridor cells (never on sigils, in rooms or next to each other) and are re-placed at every shift, so the safe path you learned is gone. Count per floor: 3 + 2 × floor, at most 16. Fire grates start on Floor 2.
+
+| Trap | Tell (how to spot it) | Effect | Re-arms |
+|---|---|---|---|
+| Spike plate | A darker floor plate, a click | Spikes 0.4 s after you step on it: 25 slash damage | After 3 s |
+| Dart wall | A darker plate in a straight corridor | Darts across the corridor 0.25 s later: 16 slash damage | After 2.5 s |
+| Falling rocks | A cracked ceiling; dust trickles 0.75 s before | 35 blunt damage | Once, until the next shift |
+| Fire vent | A floor grate that hisses and sparks first | Breathes fire for 1.6 s on its own cycle: 22 fire damage per second | Every 3.5 s (Floor 2+) |
+
+- Monsters set traps off too, so luring skeletons onto them is a tactic.
+- A trap you have seen shows on the minimap as a red ✕. The first one triggers a tip.
+- Armor (Leather Vest) reduces trap damage. Crouching does not hide you from traps; walking around the plate does.
+
 ## 5. The Shift (signature mechanic)
 
 ### 5.1 Timeline (Normal, cycle T = 5:00)
@@ -186,7 +200,7 @@ Each world is **one data file** (see Appendix A). Adding a world means writing c
 ### 6.1 World overview
 | # | World | Look | Shift style | Roaming monsters | Shift-spawn (out of walls) | Themed items | Sigil |
 |---|---|---|---|---|---|---|---|
-| 1 | **Stone Catacombs** | Mossy stone blocks, vaulted ceiling, drips, orange torchlight, brown-black fog | Stone sinks and rises, grinding | Crawler, Cave Spider, Shade | Stone Golem | Torch, Baseball Bat, Sword, Fire Stick, Chalk | Carved rune circle |
+| 1 | **Stone Catacombs** | Grey mountain-stone blocks with lichen, vaulted ceiling, drips, warm-white torchlight, near-black fog | Stone sinks and rises, grinding | Crawler, Cave Spider, Shade | Stone Golem | Torch, Baseball Bat, Sword, Fire Stick, Chalk | Carved rune circle |
 | 2 | **Hedge Maze** | Tall hedges, moonlit night sky, fireflies, blue mist | Hedges **grow and wither** | Night Wolves | Vine Stalker | Machete, Lantern, Herbs, Slingshot | Ring of glowing white flowers |
 | 3 | **Bone Ossuary** | Walls of stacked skulls and bones, candles, sickly green fog, low ceiling | Bones collapse and **rebuild themselves** | Skeletons, Shade | Skeleton pack (2–3) | Mace, Holy Oil, Bone Charm, Candle | Ring of candles |
 | 4 | **Energy Field Grid** | Translucent glowing force-field walls, dark metal floor, neon blue and purple | Fields **flicker off and on** (fast, glitchy, 1.5 s) | Phase Wraith | Sentinel Drones | Energy Baton, EMP Grenade, Shield Generator, Glow Stick | Glowing hexagon pad |
@@ -364,7 +378,7 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 | Fists | Blunt | 5 | 2.0 | 1.4 m | 4 | ∞ | – | Always available | – |
 | Baseball Bat | Blunt | 15 | 1.6 | 2.0 m | 8 | 40 | Medium | Knockback 1.5 m | Catacombs, common |
 | Sword | Slash | 28 | 1.0 | 2.4 m, 100° arc | 12 | 60 | Heavy | Hits up to 3 targets | Catacombs; rare elsewhere |
-| Fire Stick | Fire | 10 + burn 4/s for 3 s | 1.4 | 1.8 m | 6 | 25 | Light | Gives 5 m light. **Throw once:** fire pool 5 s, lights the area, burns hedges | Catacombs, Hedge |
+| Fire Stick | Fire | 10 + burn 4/s for 3 s | 1.4 | 1.8 m | 6 | 25 | Light | Gives **14 m** light (play-test change, was 5 m). **Throw once:** fire pool 5 s, lights the area, burns hedges | Catacombs, Hedge |
 | Machete | Slash | 18 | 1.5 | 2.0 m | 7 | 50 | Light | Cuts thin hedges (2 s) | Hedge |
 | Slingshot | Ranged blunt | 8 | 1.2 | 20 m | 3 | 25 pebbles | Light | Quiet (3 m noise). Can hit distant drones and bats | Hedge |
 | Mace | Blunt | 24 | 0.9 | 2.0 m | 11 | 70 | Heavy | Skeletons don't re-form | Ossuary |
@@ -389,6 +403,10 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 | Candle | 4 m | 240 s | Fire. Monsters see you from 12 m instead of 20 m |
 | Glow Stick | 5 m | 120 s | Not fire: doesn't scare wolves, but Shades avoid it |
 | Wall sconce | 8 m | Until the next shift | Light it with any fire item |
+| **Fire Stick** (weapon hand) | **14 m** | 6 hits | The widest light you can carry, and it still fights |
+| **Night Goggles** (backpack) | **18 m**, green | 90 s battery | Not a light: you see in the dark but the torch is put away, so monsters spot you from closer. Tap the slot to put them on or off |
+
+**How far you see (play-test rule):** the dark beyond your light is solid black fog, so what you hold decides your sight. No light (torch burnt out): **3.5–4 m**, embers only. Torch: **9 m** (down to 4.5 m as it burns out). Fire Stick: **14 m**. Night Goggles: **18 m** in green. Wall sconces and fire pools light their own area. Torches and Night Goggles are guaranteed spawns on every floor (a torch 6+ steps from the start, goggles 8+ steps), on top of the random table.
 
 ### 9.5 Armor and defense
 | Item | Slot | Effect |
@@ -408,6 +426,8 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 | Holy Oil (2 uses) | Coats your weapon in fire for 30 s |
 | Bone Charm | The next Shade or Skeleton hit on you misses |
 | Flint (3 uses) | Fully relights a torch or lantern |
+| Night Goggles (90 s) | See 18 m in the dark (green). The torch goes away while worn. Uncommon |
+| Flare (1) | Throw: red light over 10 m for 30 s, seen through walls on the minimap |
 | Chalk (20 marks) | Draws a glowing mark on a wall. Teammates see it. Erased by a shift |
 | Compass (2 uses) | Points for 20 s to the nearest rune, or the altar once all runes are found, or the exit once it's open |
 | Map Scroll | Reveals a 10-cell radius on the minimap (shared with the team) |
@@ -471,6 +491,8 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 | Ice Golem | Frozen (shift-spawn) | 220 | 2.0 | 28 + slow | Freezing breath cone (cold +25) |
 | Ember Imp | Magma | 25 | 5.0 | 10 fireball (12 m range) | Keeps its distance. Explodes on death (20 damage, 2 m) |
 | Magma Golem | Magma (shift-spawn) | 250 | 2.0 | 32 + burn | Leaves a lava trail that lasts 4 s |
+
+**Size (play-test rule): every monster is bigger than the player.** The hero is 1 unit tall; Crawler ×1.32, Grave Stalker ×1.42, Bone Knight ×1.75, the Warden ×2.5. Their reach grows with size (2.0–3.0 m) so they feel heavy and dangerous.
 
 **Current build (Floors 1–6 all use the Catacombs look until the other worlds are made):** the roster is three KayKit skeletons. **Bone Crawler** (30 HP, fast, weak to blunt), **Grave Stalker** (45 HP, fastest, sees farther, weak to fire) and **Bone Knight** (140 HP, slow, steps out of the walls at each shift, takes half crush damage, weak to explosives). The table above stays the target roster.
 
@@ -838,6 +860,13 @@ corridor. That looks wrong and leaks information. **Fix: a light visibility mask
 - If it's more than 15% over target, render scale × 0.9 (minimum 0.6).
 - If it stays more than 20% under target for 5 s, render scale × 1.05.
 - A debug FPS / memory / draw-call overlay is available from day one.
+
+### 20.9 Screen sizes: every Android phone and tablet (play-test addition)
+- **One UI scale** (`--u`) is set from the screen: about 1.0 on a typical phone held sideways (~860×400 CSS px), down to 0.72 on small phones and up to 1.45 on tablets. Every HUD size (bars, buttons, slots, minimap, joystick radius, text) is multiplied by it, so the layout looks the same on a 5" phone and a 12" tablet.
+- Menus and panels grow up to ×1.3 on tablets and scroll on small phones.
+- Safe areas (notches, rounded corners, gesture bars) keep buttons clear.
+- Phones play sideways only. Tablets and unfolded foldables can also play upright (Android 16+ ignores a landscape lock on large screens); the camera then widens its view so you see as much to the sides as on a 3:2 screen.
+- Checked at 568×320, 640×360, 740×360, 892×411 (Galaxy M21), 1024×768, 1280×800 and 800×1280 (upright tablet) with no overlapping controls.
 
 ## 21. Networking (co-op)
 

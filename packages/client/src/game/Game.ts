@@ -1,8 +1,30 @@
 import * as THREE from 'three';
 import {
+  armorDamage,
   bfs,
   CELL,
+  CHEST,
+  COMPASS,
   crushDamage,
+  DIFFICULTY,
+  DROP_LOOT,
+  FLARE,
+  KITS,
+  LORE,
+  MAP_SCROLL,
+  nearCells,
+  PHOENIX,
+  placeChests,
+  placeLore,
+  placeTraps,
+  rollItem,
+  trapCount,
+  VISION,
+  WARDEN,
+  type DamageType,
+  type Difficulty,
+  type ItemTier,
+  type KitName,
   DIRS,
   DX,
   DY,
@@ -77,6 +99,10 @@ import { Monsters, type Monster } from './Monsters';
 import { WorldItems, type WorldItem } from './WorldItems';
 import { Inventory, type InventoryState } from './Inventory';
 import { ViewModel } from './ViewModel';
+import { Traps, type Trap, type TrapActor } from './Traps';
+import { Chests, type Chest } from './Chests';
+import { ChalkMarks } from './Marks';
+import { Meta, type RunStats } from './Meta';
 
 export interface GameUi {
   stats: HTMLElement;
@@ -84,14 +110,18 @@ export interface GameUi {
   cameraButton: HTMLElement;
   hud: Hud;
   toast(msg: string): void;
-  /** The run ended (no Second Wind left). */
-  onDeath(floor: number): void;
+  /** You fell. `retries` = tries left (-1 unlimited, 0 = the run is over). */
+  onDeath(info: { floor: number; retries: number; stats: RunStats; difficulty: Difficulty }): void;
+  /** A floor is done: show the Rest Chamber before floor `next`. */
+  onRest(next: number): void;
+  /** Floor 6 cleared: the story is over. */
+  onVictory(stats: RunStats): void;
   setFade(on: boolean): void;
 }
 
 type ShiftPhase = 'calm' | 'moving';
 
-export type ThrowKind = 'grenade' | 'firestick';
+export type ThrowKind = 'grenade' | 'firestick' | 'flare';
 
 /** Something in flight: a grenade (bounces, explodes when the fuse runs out) or a fire stick (lands and burns). */
 interface Thrown {
@@ -110,23 +140,36 @@ interface Thrown {
   mesh: THREE.Object3D | null;
 }
 
-/** A thrown fire stick burning on the floor (§9.2): lights the area and sets monsters alight. */
+/**
+ * Something burning on the floor: a thrown fire stick (5 s, sets monsters alight, §9.2) or a flare
+ * (30 s of red light, §9.3). The newest one borrows a light slot from the wall sconces.
+ */
 interface FirePool {
+  kind: 'fire' | 'flare';
   x: number;
   z: number;
   t: number;
   emit: number;
+  light: number;
   glow: THREE.Sprite;
+  mesh: THREE.Object3D | null;
 }
 
 const TORCH_RADIUS = 10;
 const SCONCE_RADIUS = 9;
-const FOG_COLOR = 0x050403;
+const FOG_COLOR = 0x040507;
 const SEEN_SHIFT_KEY = 'ld.seenShift';
 /** Physics step for thrown things: the aim preview uses the same one, so the arc is exact. */
 const THROW_STEP = 1 / 60;
 const ARC_POINTS = 64;
 const FIRE_POOL_COLOR = 0xff7a2a;
+const FLARE_COLOR = 0xff3a2a;
+const NV_FOG = new THREE.Color(0x03140a);
+const DARK_FOG = new THREE.Color(FOG_COLOR);
+const HEMI_SKY = new THREE.Color(0x4c5564);
+const HEMI_NV = new THREE.Color(0x8aff9a);
+const TIPS_KEY = 'ld.tips';
+const TIER_UP: Record<ItemTier, ItemTier> = { common: 'uncommon', uncommon: 'rare', rare: 'rare' };
 
 function vibrate(p: number | number[]): void {
   try {
@@ -205,8 +248,6 @@ export class Game {
   private campTimer = 0;
   /** First game ever: an arrow points to the nearest sigil during the first warning. */
   private tutorial = false;
-  private sigilDist = new Int32Array(1);
-  private sigilFrom = -1;
   // the Shift
   private shiftPhase: ShiftPhase = 'calm';
   private shiftTimer = 300;
@@ -236,6 +277,35 @@ export class Game {
   private flash = 0;
   private interaction: (() => void) | null = null;
 
+  // run
+  readonly meta = new Meta();
+  difficulty: Difficulty = 'normal';
+  kit: KitName = 'wanderer';
+  /** Tries of a floor left (-1 = unlimited). */
+  retries = -1;
+  stats: RunStats = { kills: 0, shifts: 0, seconds: 0, chests: 0, traps: 0 };
+  private floorTime = 0;
+  // light and sight
+  private visionFar: number = VISION.torch;
+  private nv = 0;
+  private lightRadius0 = 0;
+  // items
+  private selectedThrow: 'grenade' | 'flare' | null = null;
+  private compassT = 0;
+  private guideDist = new Int32Array(1);
+  private guideKey = '';
+  private traps!: Traps;
+  private chests!: Chests;
+  private marks = new ChalkMarks();
+  private trapHurt = 0;
+  private opening: Chest | null = null;
+  // the Warden and cracked sigils
+  private warden: Monster | null = null;
+  private wardenSpawned = false;
+  private cracked = new Set<number>();
+  private crackedDark = false;
+  private tips = new Set<string>();
+
   constructor(
     canvas: HTMLCanvasElement,
     initialPreset: PresetName,
@@ -257,7 +327,7 @@ export class Game {
     this.renderer.toneMappingExposure = settings.brightness;
     this.scene.background = new THREE.Color(FOG_COLOR);
     this.scene.fog = new THREE.Fog(FOG_COLOR, 1.5, this.preset.viewDistance);
-    this.hemi = new THREE.HemisphereLight(0x5a4d40, 0x0d0a08, 0.35);
+    this.hemi = new THREE.HemisphereLight(0x4c5564, 0x08090b, 0.35);
     this.scene.add(this.hemi, this.lightGroup, this.camera);
 
     this.rig = new CameraRig(this.camera, settings.camera);
@@ -287,6 +357,11 @@ export class Game {
     this.scene.add(this.arc, this.arcRing);
 
     this.player.onFootstep = (sprint) => this.onFootstep(sprint);
+    try {
+      (JSON.parse(localStorage.getItem(TIPS_KEY) ?? '[]') as string[]).forEach((t) => this.tips.add(t));
+    } catch {
+      /* no storage */
+    }
     input.onCameraKey = () => this.toggleCamera();
     input.onKey = (code) => this.onKey(code, true);
     input.onKeyUp = (code) => this.onKey(code, false);
@@ -310,9 +385,13 @@ export class Game {
       attackPlayer: (m, dmg) => this.monsterHitsPlayer(m, dmg),
       sound: (kind, m) => this.monsterSound(kind, m),
       died: (m) => this.monsterDied(m),
+      wardenDown: (m, killed) => this.wardenDown(m, killed),
     });
     this.items = new WorldItems(this.art);
-    this.scene.add(this.monsters.group, this.items.group);
+    this.traps = new Traps(this.art, this.particles, this.mask);
+    this.traps.setPreset(this.preset);
+    this.chests = new Chests(this.art);
+    this.scene.add(this.monsters.group, this.items.group, this.traps.group, this.chests.group, this.marks.group);
     this.loaded = true;
     this.newGame();
     this.state = 'title';
@@ -334,7 +413,7 @@ export class Game {
     this.lights = [];
     for (let i = 0; i < p.lights; i++) {
       const torch = i === 0;
-      const l = new THREE.PointLight(torch ? 0xffa865 : 0xff9446, 0, torch ? TORCH_RADIUS : SCONCE_RADIUS, 2);
+      const l = new THREE.PointLight(torch ? 0xfff0e4 : 0xffe2cc, 0, torch ? TORCH_RADIUS : SCONCE_RADIUS, 2);
       this.lightGroup.add(l);
       this.lights.push(l);
     }
@@ -346,8 +425,18 @@ export class Game {
     if (this.loaded) {
       this.models.setPreset(p);
       this.art.setPreset(p);
+      this.traps.setPreset(p);
+      // traps and chests are rebuilt with the new materials
+      const trapSpecs = this.traps.list.map((t) => t.spec);
+      this.traps.build(trapSpecs, this.floor.maze);
+      const chestState = this.chests.list.map((c) => ({ cell: c.cell, opened: c.opened }));
+      this.chests.build(chestState.map((c) => c.cell), this.floor.maze);
+      this.chests.list.forEach((c, i) => {
+        c.opened = chestState[i].opened;
+        c.open = c.opened ? 0.99 : 0;
+      });
       // items keep their old materials otherwise
-      const keep = this.items.list.map((i) => ({ kind: i.kind, x: i.x, z: i.z, count: i.count, durability: i.durability, touched: i.touched }));
+      const keep = this.items.list.map((i) => ({ kind: i.kind, x: i.x, z: i.z, count: i.count, durability: i.durability, charge: i.charge, touched: i.touched }));
       this.items.clear();
       keep.forEach((k) => this.items.add(k.kind, k.x, k.z, k));
       const w = this.inv.weapon;
@@ -358,21 +447,62 @@ export class Game {
     if (this.loaded && this.floor) this.warmUp();
   }
 
-  /** A whole new run from floor 1 (or 6 for the stress test). */
-  newGame(): void {
+  /** A whole new run from floor 1 (or 6 for the stress test), with a difficulty and a starting kit (§17). */
+  newGame(difficulty: Difficulty = this.difficulty, kit: KitName = this.kit): void {
+    this.difficulty = difficulty;
+    this.kit = this.meta.kitUnlocked(kit) ? kit : 'wanderer';
     this.inv.reset();
+    for (const it of KITS[this.kit].items) {
+      if (ITEMS[it.kind].slot === 'weapon') this.inv.equip(it.kind as WeaponKind);
+      else this.inv.addToPack(it.kind, it.count ?? ITEMS[it.kind].uses);
+    }
+    const retries = DIFFICULTY[difficulty].retries;
+    this.retries = Number.isFinite(retries) ? retries : -1;
+    this.stats = { kills: 0, shifts: 0, seconds: 0, chests: 0, traps: 0 };
+    this.selectedThrow = null;
     this.player.health = this.player.maxHealth;
     this.player.stamina = 100;
+    this.player.crouching = false;
     this.startFloor(settings.mazeSize === 'stress' ? 6 : 1);
+  }
+
+  /** Pick up a saved run (Continue): the floor it was on, with what you had when you entered it. */
+  continueRun(): boolean {
+    const r = this.meta.run;
+    if (!r) return false;
+    this.difficulty = r.difficulty;
+    this.kit = r.kit;
+    this.retries = r.retries;
+    this.stats = { ...r.stats };
+    this.inv.load(r.inv);
+    this.player.health = r.health;
+    this.player.stamina = 100;
+    this.player.crouching = false;
+    this.startFloor(r.floor);
+    return true;
+  }
+
+  /** Floor numbers past 6 (Endless): the Floor 6 layout with a shorter timer and more monsters. */
+  private specFor(n: number): FloorSpec {
+    const base = floorSpec(n);
+    const d = DIFFICULTY[this.difficulty];
+    const extra = Math.max(0, n - 6);
+    return {
+      ...base,
+      shiftSeconds: Math.max(150, Math.round((base.shiftSeconds - extra * 15) * d.shift)),
+      mobCap: Math.min(24, base.mobCap + extra * 2),
+      items: Math.round(base.items * d.items),
+    };
   }
 
   /** Build floor n. Inventory carries over; runes never do. */
   startFloor(n: number, seed = randomSeed()): void {
     this.floorNo = n;
-    this.spec = floorSpec(n);
+    this.spec = this.specFor(n);
     this.floor = generateFloor({ ...this.spec, seed, sconceDensity: 3 });
     this.rng = new Rng(seed ^ 0xa11ce);
     this.inv.takeRunes();
+    this.inv.shieldSlot = this.inv.gogglesSlot = -1;
     this.checkpoint = this.inv.save();
     this.secondWind = true;
     this.downed = 0;
@@ -384,6 +514,14 @@ export class Game {
     this.attackCooldown = 0;
     this.heals = [];
     this.campTimer = 0;
+    this.compassT = 0;
+    this.opening = null;
+    this.trapHurt = 0;
+    this.floorTime = 0;
+    this.warden = null;
+    this.wardenSpawned = false;
+    this.cracked.clear();
+    this.crackedDark = false;
     this.shiftPhase = 'calm';
     this.shiftIndex = 0;
     this.shiftNext = this.shiftUnion = null;
@@ -414,6 +552,22 @@ export class Game {
     this.avatar.setWeapon(this.inv.weapon);
     this.vm.setWeapon(this.inv.weapon);
     this.warmUp();
+    // the checkpoint (§17): Continue picks up here
+    if (this.loaded && this.state !== 'title') this.saveRun();
+  }
+
+  /** Save the run as it was when this floor began. */
+  saveRun(): void {
+    this.meta.saveRun({
+      version: 2,
+      difficulty: this.difficulty,
+      kit: this.kit,
+      floor: this.floorNo,
+      inv: this.checkpoint ?? this.inv.save(),
+      health: this.player.health,
+      retries: this.retries,
+      stats: { ...this.stats },
+    });
   }
 
   /**
@@ -433,15 +587,17 @@ export class Game {
     const m = this.floor.maze;
     const cell = this.floor.spawn.y * m.w + this.floor.spawn.x;
     const temp = new THREE.Group();
-    const stand: Monster[] = (['crawler', 'stalker', 'knight'] as MonsterKind[]).map((k) => this.monsters.spawn(k, cell, m));
+    const stand: Monster[] = (['crawler', 'stalker', 'knight', 'warden'] as MonsterKind[]).map((k) => this.monsters.spawn(k, cell, m));
     const items = (Object.keys(ITEMS) as ItemKind[]).map((k) => this.art.mesh(k));
     items.forEach((o) => temp.add(o));
-    const vmItems = (['bat', 'sword', 'firestick', 'grenade'] as ItemKind[]).map((k) => this.art.mesh(k, true));
+    const vmItems = (['bat', 'sword', 'firestick', 'grenade', 'shield'] as ItemKind[]).map((k) => this.art.mesh(k, true));
     vmItems.forEach((o) => this.vm.scene.add(o));
     const stair = new ExitStair(cell, m.w, this.preset, this.mask);
     temp.add(stair.group);
     const pool = this.art.glow(FIRE_POOL_COLOR, 1);
     temp.add(pool);
+    const chest = this.art.chest();
+    temp.add(chest, ...this.traps.warmUpObjects());
     this.scene.add(temp);
     unhide(this.scene);
     unhide(this.vm.scene);
@@ -452,6 +608,7 @@ export class Game {
     stand.forEach((x) => this.monsters.discard(x));
     temp.removeFromParent();
     items.forEach((o) => this.art.release(o));
+    this.art.release(chest);
     vmItems.forEach((o) => {
       o.removeFromParent();
       this.art.release(o);
@@ -469,14 +626,14 @@ export class Game {
     this.view = new MazeView(this.floor, this.preset, this.tex!, this.mask);
     this.scene.add(this.view.group);
     this.minimap = new Minimap(this.ui.minimap, this.floor);
+    this.marks.clear();
     const { altar } = this.floor;
     this.altar = new Altar(altar.x, altar.y, this.preset, this.mask, this.art);
     this.altar.place(this.runesPlaced);
     this.scene.add(this.altar.group);
     this.sconceDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
     this.playerDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
-    this.sigilDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
-    this.sigilFrom = -1;
+    this.guideKey = '';
     this.slotSconce.fill(-1);
     this.poolSlot = -1;
     this.lastPlayerCell = -1;
@@ -490,7 +647,16 @@ export class Game {
     this.items.clear();
     this.monsters.clear();
     for (const v of f.vaults) this.items.addAtCell('rune', v.y * m.w + v.x, m, true);
-    for (const it of placeItems(f, seed ^ 0x1735, this.spec.items)) this.items.addAtCell(it.kind, it.cell, m);
+    const taken = new Set<number>();
+    const roll = { rare: DIFFICULTY[this.difficulty].rare };
+    for (const it of placeItems(f, seed ^ 0x1735, this.spec.items, taken, roll)) this.items.addAtCell(it.kind, it.cell, m);
+    // Cache Nook chests and the floor's Lore Stone (§4.3)
+    this.chests.build(placeChests(f, seed ^ 0xc4e57, this.floorNo, taken), m);
+    const lore = this.floorNo <= LORE.length && !this.meta.records.lore.includes(this.floorNo) ? placeLore(f, seed ^ 0x10e, taken) : -1;
+    if (lore >= 0) this.items.addAtCell('lore', lore, m, true);
+    // traps, kept away from the start
+    const start = f.spawn.y * m.w + f.spawn.x;
+    this.traps.build(placeTraps(m, seed ^ 0x7a9, trapCount(this.floorNo), this.floorNo, nearCells(m, start, 3)), m);
 
     // one Rune Vault has an elite guard (§4.3)
     const guardKind: MonsterKind = this.floorNo <= 1 ? 'crawler' : this.floorNo <= 3 ? 'stalker' : 'knight';
@@ -612,14 +778,20 @@ export class Game {
       this.updateShift(simDt);
       this.monsters.update(simDt, this.monsterWorld(), this.rng);
       this.updateSpawning(simDt);
+      this.updateTraps(simDt);
     }
     if (playing) {
+      this.floorTime += dt;
+      this.stats.seconds += dt;
       this.updateCombat(simDt);
       this.updateAim();
       this.updateInteraction();
+      this.updateOpening(dt);
       this.updateSurvival(dt);
       this.updateDowned(dt);
       this.updateCampers(dt);
+      this.updateItemsInUse(dt);
+      this.updateTips();
     }
     this.updateThrown(simDt);
     this.updatePools(simDt);
@@ -639,7 +811,7 @@ export class Game {
       this.shake = Math.max(0, this.shake - dt * 2.2);
     }
     this.avatar.setWeapon(this.inv.weapon);
-    this.avatar.update(simDt, p.x, p.z, p.yaw, p.speed, p.sprinting, p.backwards);
+    this.avatar.update(simDt, p.x, p.z, p.yaw, p.speed, p.sprinting, p.backwards, p.crouching);
     const tpp = this.rig.blend > 0.5;
     this.avatar.root.visible = tpp && this.rig.armLength > 0.7;
     this.vm.setWeapon(this.inv.weapon);
@@ -647,15 +819,21 @@ export class Game {
     this.vmTorch.level = this.tppTorch.level = fuel <= 0 ? 0 : Math.min(1, fuel / 60);
     this.vmTorch.update(this.time);
     this.tppTorch.update(this.time);
-    const torchOn = this.inv.torch > 0;
-    this.vmTorch.group.visible = this.tppTorch.group.visible = true;
+    const torchOn = this.inv.torchLit;
+    // the torch is put away while the shield is raised or the goggles are on
+    const torchInHand = !this.inv.shield && !this.inv.goggles;
+    this.vmTorch.group.visible = this.tppTorch.group.visible = torchInHand;
+    this.vm.setShield(!!this.inv.shield);
+    this.avatar.setShield(!!this.inv.shield);
     this.vm.root.visible = this.downed <= 0;
     this.vm.charge = this.attackDown && this.attackCooldown <= 0 ? chargeLevel(this.chargeT) : 0;
     this.scene.updateMatrixWorld();
     this.vm.update(dt, this.camera, p.bob, Math.min(1, p.speed / 3.5), torchOn || this.inv.weapon === 'firestick' ? 1 : 0.15);
 
     this.updateLights(dt);
+    this.updateVision(dt);
     this.view!.update(this.time, this.camera.position, this.preset.viewDistance, dt);
+    this.chests.update(dt, this.camera.position.x, this.camera.position.z, this.preset.viewDistance);
     this.view!.setAlert(this.alertLevel, this.time);
     this.altar?.update(this.time);
     this.exit?.update(this.time, this.camera.position.x, this.camera.position.z);
@@ -667,7 +845,7 @@ export class Game {
     if (this.flash > 0) {
       this.flash = Math.max(0, this.flash - dt * 4);
     }
-    this.hemi.intensity = 0.35 + this.flash * 2.5;
+    this.hemi.intensity = 0.35 + this.nv * 1.5 + this.flash * 2.5;
     this.audio.update(dt);
     this.updateHud(dt);
   }
@@ -681,14 +859,17 @@ export class Game {
 
   private monsterWorld() {
     const p = this.player;
-    const lit = this.inv.torch > 0 || this.inv.weapon === 'firestick';
+    const lit = this.inv.torchLit || this.inv.weapon === 'firestick';
+    const fires = this.pools.map((f) => ({ x: f.x, z: f.z, r: f.kind === 'flare' ? 3 : FIRE_STICK.pool.radius }));
+    if (this.inv.weapon === 'firestick') fires.push({ x: p.x, z: p.z, r: 1.6 });
     return {
+      fires,
       maze: this.maze,
       playerDist: this.playerDist,
       px: p.x,
       pz: p.z,
       playerAlive: p.alive && this.state === 'play',
-      seeRange: lit ? PLAYER.seenLit : PLAYER.seenDark,
+      seeRange: (lit ? PLAYER.seenLit : PLAYER.seenDark) * (p.crouching ? PLAYER.crouchSeen : 1),
       time: this.time,
       camX: this.camera.position.x,
       camZ: this.camera.position.z,
@@ -717,6 +898,17 @@ export class Game {
       if (d < r && d > 1e-4) {
         p.x = this.altar.x + (dx / d) * r;
         p.z = this.altar.z + (dz / d) * r;
+      }
+    }
+    // chests are solid
+    for (const c of this.chests?.list ?? []) {
+      const dx = p.x - c.x;
+      const dz = p.z - c.z;
+      const d = Math.hypot(dx, dz);
+      const r = 0.6 + PLAYER_RADIUS;
+      if (d < r && d > 1e-4) {
+        p.x = c.x + (dx / d) * r;
+        p.z = c.z + (dz / d) * r;
       }
     }
     // monsters are solid
@@ -757,7 +949,7 @@ export class Game {
         this.audio.slam();
         this.shake = 1.2;
         vibrate(250);
-        for (let k = 0; k < 4; k++) this.particles.emit(this.player.x + (Math.random() - 0.5) * 6, WALL_H - 0.2, this.player.z + (Math.random() - 0.5) * 6, 6, 0x6a5a48, { speed: 0.6, up: -0.2, life: 1.4, gravity: 3, spread: 2 });
+        for (let k = 0; k < 4; k++) this.particles.emit(this.player.x + (Math.random() - 0.5) * 6, WALL_H - 0.2, this.player.z + (Math.random() - 0.5) * 6, 6, 0x66686b, { speed: 0.6, up: -0.2, life: 1.4, gravity: 3, spread: 2 });
       }
       if (!this.shiftFlags.damage && t >= SHIFT.damageAt) {
         this.shiftFlags.damage = true;
@@ -780,9 +972,27 @@ export class Game {
       this.shiftFlags.bell = true;
       this.audio.bell();
       vibrate([300, 120, 300]);
-      this.ui.hud.showBanner('THE BELL TOLLS', 'Get to a glowing blue sigil before the walls move', 3.5);
+      // cracked sigils (Floor 3+, §5.2): 20% flicker now and go dark at T − 10 s
+      this.cracked.clear();
+      if (this.floorNo >= 3) {
+        const spawnCell = this.floor.spawn.y * this.floor.maze.w + this.floor.spawn.x;
+        const pool = this.floor.sigils.filter((c) => c !== spawnCell);
+        const n = Math.round(this.floor.sigils.length * 0.2);
+        for (const c of this.rng.shuffle(pool.slice()).slice(0, n)) this.cracked.add(c);
+      }
+      this.ui.hud.showBanner(
+        'THE BELL TOLLS',
+        this.cracked.size ? 'Get to a steady blue sigil: the flickering ones will go dark' : 'Get to a glowing blue sigil before the walls move',
+        3.5,
+      );
       // work out the new layout now, not in the middle of the animation
       this.shiftNext = relayout(this.floor, this.shiftIndex + 1);
+    }
+    if (this.cracked.size) {
+      const dark = T <= SHIFT.fastAt;
+      if (dark && !this.crackedDark) this.ui.toast('The cracked sigils went dark!');
+      this.crackedDark = dark;
+      this.view!.setCracked(this.cracked, dark, this.time);
     }
     if (T <= SHIFT.fastAt) {
       const sec = Math.ceil(T);
@@ -828,7 +1038,7 @@ export class Game {
     ]) {
       const cx = Math.floor((x + ox) / CELL);
       const cy = Math.floor((z + oz) / CELL);
-      if (inBounds(m, cx, cy) && m.flags[cy * m.w + cx] & FLAG_SIGIL) return true;
+      if (inBounds(m, cx, cy) && m.flags[cy * m.w + cx] & FLAG_SIGIL && !(this.crackedDark && this.cracked.has(cy * m.w + cx))) return true;
     }
     return false;
   }
@@ -845,17 +1055,21 @@ export class Game {
       this.exit = null;
     }
     if (!this.onSigil(p.x, p.z) && this.state === 'play') {
-      if (this.downed > 0) {
-        // crushed while downed: no getting up from that (§8.3)
-        this.ui.toast('Crushed by the moving walls!');
+      const rule = DIFFICULTY[this.difficulty].crush;
+      this.ui.toast('Crushed by the moving walls!');
+      if (this.downed > 0 || rule === 'death') {
+        // crushed while downed (§8.3), or on Hardcore: no getting up from that
         this.die();
       } else if (p.alive) {
-        this.ui.toast('Crushed by the moving walls!');
-        this.hurtPlayer(crushDamage(p.maxHealth), null, true);
+        this.hurtPlayer(rule === 'downed' ? p.health : crushDamage(p.maxHealth, rule), null, true);
       }
-    }
+    } else if (this.state === 'play') this.stats.shifts++;
     const killed = this.monsters.crush(this.floor.maze);
-    if (killed) this.ui.toast(killed === 1 ? 'A skeleton was crushed' : `${killed} skeletons were crushed`);
+    if (killed) {
+      this.ui.toast(killed === 1 ? 'A skeleton was crushed' : `${killed} skeletons were crushed`);
+      this.meta.bump('crushedByShift', killed);
+      this.stats.kills += killed;
+    }
   }
 
   private endShift(): void {
@@ -873,10 +1087,25 @@ export class Game {
     this.monsters.mazeChanged(to);
     this.flowDirty = true;
     this.lastPlayerCell = -1;
-    this.sigilFrom = -1;
+    this.guideKey = '';
+    this.guideKey = '';
     this.tutorial = false;
     this.updateFlow();
     this.moveItems(to);
+    // chalk marks are erased, cracked sigils mend, and the traps are set somewhere new
+    if (this.marks.count) this.ui.toast('The Shift erased your chalk marks');
+    this.marks.clear();
+    this.cracked.clear();
+    this.crackedDark = false;
+    this.view!.setCracked(this.cracked, false, this.time);
+    const here = this.player.cellY * to.w + this.player.cellX;
+    this.traps.build(placeTraps(to, this.rng.int(1 << 30), trapCount(this.floorNo), this.floorNo, nearCells(to, here, 2)), to);
+    this.meta.bump('shiftsSurvived');
+    // the Warden wakes from the 2nd Shift on Floors 3–5 (§11.3)
+    if (!this.wardenSpawned && this.floorNo >= WARDEN.fromFloor && this.floorNo < WARDEN.finalFloor && this.shiftIndex >= WARDEN.fromShift) {
+      const cell = this.pickSpawnCell(this.playerDist, 10);
+      if (cell >= 0) this.spawnWarden(cell, false);
+    }
 
     // shift-spawn: Bone Knights step out of the walls (§11.4)
     const knights = this.floorNo <= 2 ? 1 : this.floorNo <= 4 ? 2 : 3;
@@ -923,7 +1152,14 @@ export class Game {
     this.exit = new ExitStair(cell, m.w, this.preset, this.mask);
     this.scene.add(this.exit.group);
     this.audio.rune();
-    this.ui.hud.showBanner('THE WAY DOWN IS OPEN', 'Follow the green light to the stairway before the next Shift', 4);
+    if (this.floorNo === WARDEN.finalFloor && (!this.warden || !this.warden.alive)) {
+      // the showdown (§11.3): the Warden guards the last stairway, and this time it can die
+      const cx = cell % m.w;
+      const cy = Math.floor(cell / m.w);
+      const d = DIRS.find((k) => !hasWall(m, cx, cy, k)) ?? N;
+      this.spawnWarden(cell + DY[d] * m.w + DX[d], true);
+      this.ui.hud.showBanner('THE WARDEN GUARDS THE WAY OUT', 'Defeat it, or get past it to the stairway before the next Shift', 4.5);
+    } else this.ui.hud.showBanner('THE WAY DOWN IS OPEN', 'Follow the green light to the stairway before the next Shift', 4);
     this.updateObjective();
   }
 
@@ -938,6 +1174,113 @@ export class Game {
     if (cell < 0) return;
     const stalker = (this.shiftIndex > 0 || this.floorNo > 1) && this.rng.next() < 0.3;
     this.monsters.spawn(stalker ? 'stalker' : 'crawler', cell, this.floor.maze, { rise: true });
+  }
+
+  // ---------- the Warden (§11.3) ----------
+
+  private spawnWarden(cell: number, final: boolean): void {
+    const m = this.floor.maze;
+    const w = this.monsters.spawn('warden', cell, m, { rise: true, guard: final });
+    w.canDie = final;
+    if (final) {
+      w.set('rise');
+      w.home = cell;
+    }
+    this.warden = w;
+    this.wardenSpawned = true;
+    this.audio.growl(0, 1.4);
+    this.shake = Math.max(this.shake, 0.8);
+    vibrate([200, 100, 300]);
+    if (!final) {
+      this.ui.hud.showBanner('THE WARDEN HAS WOKEN', 'It hunts by sound. Walk, crouch, and keep fire close.', 4.5);
+      this.tip('warden', 'The Warden cannot die before Floor 6. Beat it down to stun it for 15 s, a grenade stuns it, fire makes it back off. A roar means a charge: step aside.');
+    }
+  }
+
+  private wardenDown(m: Monster, killed: boolean): void {
+    if (killed) {
+      this.meta.bump('wardenKills');
+      this.ui.hud.showBanner('THE WARDEN FALLS', 'The way out is yours', 4);
+      this.items.add('phoenix', m.x, m.z);
+      vibrate([100, 50, 100, 50, 300]);
+    } else {
+      this.meta.bump('wardenStuns');
+      this.ui.hud.showBanner('THE WARDEN IS STUNNED', 'It will be back. Move!', 3);
+    }
+  }
+
+  // ---------- traps ----------
+
+  private trapActors: TrapActor[] = [];
+
+  private updateTraps(dt: number): void {
+    const p = this.player;
+    const actors = this.trapActors;
+    actors.length = 0;
+    if (p.alive && this.state === 'play') actors.push({ x: p.x, z: p.z, key: p });
+    for (const m of this.monsters.list) if (m.alive && m.state !== 'rise' && m.kind !== 'warden') actors.push({ x: m.x, z: m.z, key: m });
+    this.traps.update(
+      dt,
+      actors,
+      {
+        hit: (t, a, dmg, type) => this.trapHit(t, a, dmg, type),
+        sound: (kind, t) => this.trapSound(kind, t),
+      },
+      this.camera.position.x,
+      this.camera.position.z,
+      this.preset.viewDistance,
+    );
+    // fire damage comes in small amounts every frame: apply it in chunks
+    if (this.trapHurt >= 4) {
+      this.hurtPlayer(this.trapHurt, null);
+      this.trapHurt = 0;
+    }
+  }
+
+  private trapHit(t: Trap, a: TrapActor, dmg: number, type: DamageType): void {
+    if (a.key === this.player) {
+      if (t.kind === 'fire') {
+        this.trapHurt += dmg;
+        return;
+      }
+      this.stats.traps++;
+      this.meta.bump('trapsTriggered');
+      this.hurtPlayer(dmg, null);
+      this.tip('trap-hit', `${t.def.name}! Watch the floor: plates are darker, cracked ceilings drop dust.`);
+      return;
+    }
+    const m = a.key as Monster;
+    if (m.alive) this.monsters.damage(m, dmg * (type === 'fire' ? 1 : 1.5), type, t.x, t.z, t.kind === 'rocks' ? 0 : 1);
+  }
+
+  private trapSound(kind: 'click' | 'spikes' | 'darts' | 'rumble' | 'rocks' | 'hiss' | 'fire', t: Trap): void {
+    const d = Math.hypot(t.x - this.player.x, t.z - this.player.z);
+    if (d > 28) return;
+    const pan = this.pan(t.x, t.z);
+    switch (kind) {
+      case 'click':
+        this.audio.tick(false);
+        break;
+      case 'spikes':
+        this.audio.hit(pan, true);
+        break;
+      case 'darts':
+        this.audio.swing(false);
+        break;
+      case 'rumble':
+        this.audio.rattle(pan, 0.8, 6);
+        break;
+      case 'rocks':
+        this.audio.slam();
+        if (d < 10) this.shake = Math.max(this.shake, 0.6 * (1 - d / 10));
+        break;
+      case 'hiss':
+        if (d < 12) this.audio.rattle(pan, 0.4, 2);
+        break;
+      case 'fire':
+        if (d < 16) this.audio.swing(true);
+        break;
+    }
   }
 
   // ---------- combat ----------
@@ -1058,13 +1401,30 @@ export class Game {
   }
 
   private monsterHitsPlayer(m: Monster, dmg: number): void {
-    this.hurtPlayer(dmg, m);
+    this.hurtPlayer(dmg * DIFFICULTY[this.difficulty].monsterDamage, m);
   }
 
   private hurtPlayer(amount: number, from: Monster | { x: number; z: number } | null, crush = false): void {
     const p = this.player;
     if (!p.alive || this.state !== 'play') return;
     if (p.invulnerable > 0 && !crush) return;
+    if (!crush) {
+      // Leather Vest and a raised Wooden Shield (§9.5): the shield only covers the front, and not mid-swing
+      const shield = this.inv.shield;
+      const frontal = !!from && Math.abs(angleTo(p, from.x, from.z)) < Math.PI / 3 && !this.swing;
+      const r = armorDamage(amount, { vest: this.inv.armor, shield: shield?.charge ?? 0, frontal });
+      amount = r.taken;
+      this.inv.armor = Math.max(0, this.inv.armor - r.vestUsed);
+      if (r.vestUsed > 0 && this.inv.armor === 0) this.ui.toast('Your vest is torn to shreds');
+      if (shield && r.shieldUsed > 0) {
+        shield.charge = Math.max(0, (shield.charge ?? 0) - r.shieldUsed);
+        this.audio.hit(0, true);
+        if (shield.charge <= 0) {
+          this.inv.clearSlot(this.inv.pack.indexOf(shield));
+          this.ui.toast('Your shield splintered!');
+        }
+      }
+    }
     p.health -= amount;
     this.ui.hud.damage(amount, from ? angleTo(p, from.x, from.z) : null);
     this.audio.hurt();
@@ -1140,26 +1500,48 @@ export class Game {
   private die(): void {
     const p = this.player;
     if (this.state !== 'play') return;
+    // the Phoenix Feather (solo): an automatic revive, once
+    const feather = this.inv.find('phoenix');
+    if (feather >= 0) {
+      this.inv.takeOne(feather);
+      this.downed = 0;
+      p.health = PHOENIX.health;
+      p.invulnerable = PHOENIX.invulnerable;
+      p.stamina = 100;
+      p.exhausted = false;
+      this.avatar.revive();
+      this.avatar.setWeapon(this.inv.weapon);
+      this.particles.emit(p.x, 1, p.z, 40, 0xff8a3a, { speed: 3, up: 3, life: 1.2, gravity: -1 });
+      this.ui.hud.showBanner('THE PHOENIX FEATHER BURNS', 'You rise again', 3);
+      this.audio.rune();
+      vibrate([80, 40, 160]);
+      return;
+    }
     p.health = 0;
     this.downed = 0;
     this.state = 'dead';
     this.cancelInput();
     this.avatar.die();
     this.audio.setRumble(0);
-    window.setTimeout(() => this.ui.onDeath(this.floorNo), 1600);
+    const retries = this.retries;
+    if (retries === 0) {
+      this.meta.clearRun();
+      this.meta.bump('runs');
+    }
+    window.setTimeout(() => this.ui.onDeath({ floor: this.floorNo, retries, stats: { ...this.stats }, difficulty: this.difficulty }), 1600);
   }
 
   private monsterDied(m: Monster): void {
+    this.stats.kills++;
+    this.meta.records.kills++;
+    if (m.kind === 'warden') return;
     if (m.elite) {
       // the guard of a Rune Vault always drops something good (§4.3)
       this.items.add(this.rng.pick(ELITE_LOOT), m.x, m.z);
       return;
     }
     // the rest sometimes drop something useful
-    if (this.rng.next() < 0.22) {
-      const kinds: ItemKind[] = ['medkit', 'herbs', 'grenade', 'torch'];
-      this.items.add(this.rng.pick(kinds), m.x, m.z);
-    }
+    if (this.rng.next() < 0.22) this.items.add(this.rng.pick(DROP_LOOT), m.x, m.z);
   }
 
   /** During the warning, a player waiting on a sigil draws the monsters in (§5.4). */
@@ -1181,14 +1563,18 @@ export class Game {
     return Math.max(-1, Math.min(1, angleTo(this.player, x, z) / -1.2));
   }
 
-  private monsterSound(kind: 'growl' | 'rattle' | 'swing' | 'collapse', m: Monster): void {
+  private monsterSound(kind: 'growl' | 'rattle' | 'swing' | 'collapse' | 'roar', m: Monster): void {
     const d = Math.hypot(m.x - this.player.x, m.z - this.player.z);
     const steps = this.playerDist[m.cellY * this.floor.maze.w + m.cellX];
     // sound travels along corridors: use the path distance when it is longer
     const far = Math.max(d, steps >= 0 ? steps * CELL * 0.8 : d * 2);
     const vol = Math.max(0, 1 - far / 30);
     const pan = this.pan(m.x, m.z);
-    if (kind === 'growl') this.audio.growl(pan, vol * (m.kind === 'knight' ? 1.3 : 1));
+    if (kind === 'roar') {
+      this.audio.growl(pan, Math.max(0.6, vol) * 1.8);
+      this.shake = Math.max(this.shake, 0.5 * vol);
+      vibrate(120);
+    } else if (kind === 'growl') this.audio.growl(pan, vol * (m.kind === 'knight' || m.kind === 'warden' ? 1.3 : 1));
     else if (kind === 'rattle') this.audio.rattle(pan, vol * 0.7, 2);
     else if (kind === 'swing') this.audio.swing(m.kind === 'knight');
     else {
@@ -1199,9 +1585,14 @@ export class Game {
 
   // ---------- throwing (§9.3): hold Throw to aim with an arc preview, release to throw ----------
 
-  /** What the Throw button throws: a grenade from the backpack, else the fire stick in your hand. */
+  /**
+   * What the Throw button throws: the grenade or flare you picked by tapping its slot, else a
+   * grenade, else a flare, else the fire stick in your hand.
+   */
   get throwable(): ThrowKind | null {
-    if (this.inv.pack.some((s) => s?.kind === 'grenade')) return 'grenade';
+    if (this.selectedThrow && this.inv.has(this.selectedThrow)) return this.selectedThrow;
+    if (this.inv.has('grenade')) return 'grenade';
+    if (this.inv.has('flare')) return 'flare';
     if (this.inv.weapon === 'firestick') return 'firestick';
     return null;
   }
@@ -1214,7 +1605,7 @@ export class Game {
     if (this.state !== 'play' || this.downed > 0 || !this.player.alive) return;
     const kind = this.throwable;
     if (!kind) {
-      this.ui.toast('Nothing to throw: find a Grenade or a Fire Stick');
+      this.ui.toast('Nothing to throw: find a Grenade, a Flare or a Fire Stick');
       return;
     }
     this.attackDown = false;
@@ -1225,8 +1616,8 @@ export class Game {
     const kind = this.aiming;
     this.aimCancel();
     if (!kind || this.state !== 'play' || this.downed > 0 || kind !== this.throwable) return;
-    if (kind === 'grenade') {
-      const slot = this.inv.pack.findIndex((s) => s?.kind === 'grenade');
+    if (kind === 'grenade' || kind === 'flare') {
+      const slot = this.inv.find(kind);
       if (slot < 0) return;
       this.inv.takeOne(slot);
     } else {
@@ -1327,6 +1718,7 @@ export class Game {
     }
     const t = this.throwStart();
     const grenade = this.aiming === 'grenade';
+    const flare = this.aiming === 'flare';
     const pos = this.arc.geometry.getAttribute('position') as THREE.BufferAttribute;
     const steps = Math.round((grenade ? GRENADE.fuse : 2.5) / THROW_STEP);
     const every = Math.ceil(steps / ARC_POINTS);
@@ -1340,10 +1732,10 @@ export class Game {
     pos.needsUpdate = true;
     this.arc.geometry.setDrawRange(0, n);
     this.arc.visible = true;
-    const r = grenade ? GRENADE.radius : FIRE_STICK.pool.radius;
+    const r = grenade ? GRENADE.radius : flare ? 1.2 : FIRE_STICK.pool.radius;
     this.arcRing.position.set(t.x, 0.06, t.z);
     this.arcRing.scale.setScalar(r);
-    (this.arcRing.material as THREE.MeshBasicMaterial).color.setHex(grenade ? 0xffa050 : FIRE_POOL_COLOR);
+    (this.arcRing.material as THREE.MeshBasicMaterial).color.setHex(grenade ? 0xffa050 : flare ? FLARE_COLOR : FIRE_POOL_COLOR);
     this.arcRing.visible = true;
   }
 
@@ -1370,7 +1762,8 @@ export class Game {
           if (t.fuse <= 0) this.explode(t);
         } else {
           t.fuse += THROW_STEP;
-          if (t.landed || t.fuse > 4) this.ignite(t);
+          // a flare rolls a little before it settles; a fire stick lights up where it lands
+          if ((t.landed && (t.kind !== 'flare' || Math.hypot(t.vx, t.vz) < 1.5)) || t.fuse > 4) this.ignite(t);
         }
       }
       if (t.mesh && !t.mesh.userData.gone) {
@@ -1388,24 +1781,48 @@ export class Game {
     this.art.release(t.mesh);
   }
 
+  private removePool(f: FirePool): void {
+    f.glow.removeFromParent();
+    f.glow.material.dispose();
+    if (f.mesh) {
+      f.mesh.removeFromParent();
+      this.art.release(f.mesh);
+    }
+  }
+
   private clearThrown(): void {
     this.thrown.forEach((t) => this.removeThrown(t));
     this.thrown = [];
-    this.pools.forEach((f) => {
-      f.glow.removeFromParent();
-      f.glow.material.dispose();
-    });
+    this.pools.forEach((f) => this.removePool(f));
     this.pools = [];
     this.poolSlot = -1;
   }
 
-  /** A thrown fire stick lands and burns for 5 s (§9.2). */
+  /** A thrown fire stick lands and burns for 5 s (§9.2); a flare lies burning red for 30 s (§9.3). */
   private ignite(t: Thrown): void {
     this.removeThrown(t);
-    const glow = this.art.glow(FIRE_POOL_COLOR, 2.6);
-    glow.position.set(t.x, 0.5, t.z);
+    const flare = t.kind === 'flare';
+    const glow = this.art.glow(flare ? FLARE_COLOR : FIRE_POOL_COLOR, flare ? 1.8 : 2.6);
+    glow.material.fog = false;
+    glow.position.set(t.x, flare ? 0.3 : 0.5, t.z);
     this.scene.add(glow);
-    this.pools.push({ x: t.x, z: t.z, t: FIRE_STICK.pool.seconds, emit: 0, glow });
+    let mesh: THREE.Object3D | null = null;
+    if (flare) {
+      mesh = this.art.mesh('flare');
+      mesh.rotation.set(0, Math.random() * 6, Math.PI / 2);
+      mesh.position.set(t.x, 0.04, t.z);
+      this.scene.add(mesh);
+    }
+    this.pools.push({
+      kind: flare ? 'flare' : 'fire',
+      x: t.x,
+      z: t.z,
+      t: flare ? FLARE.seconds : FIRE_STICK.pool.seconds,
+      emit: 0,
+      light: flare ? FLARE.light : FIRE_STICK.pool.light,
+      glow,
+      mesh,
+    });
     this.audio.hit(this.pan(t.x, t.z), false);
     this.lastPlayerCell = -1; // re-pick light slots: the fire takes one
   }
@@ -1416,20 +1833,23 @@ export class Game {
     for (const f of this.pools) {
       f.t -= dt;
       f.emit -= dt;
+      const flare = f.kind === 'flare';
       if (f.emit <= 0) {
-        f.emit = 0.07;
-        const r = FIRE_STICK.pool.radius * 0.6;
-        this.particles.emit(f.x + (Math.random() - 0.5) * r, 0.15, f.z + (Math.random() - 0.5) * r, 2, 0xff8a2a, { speed: 0.6, up: 2.2, life: 0.6, gravity: -1.5 });
+        f.emit = flare ? 0.05 : 0.07;
+        if (flare) this.particles.emit(f.x, 0.12, f.z, 1, 0xff5a3a, { speed: 0.5, up: 1.6, life: 0.7, gravity: -0.5 });
+        else {
+          const r = FIRE_STICK.pool.radius * 0.6;
+          this.particles.emit(f.x + (Math.random() - 0.5) * r, 0.15, f.z + (Math.random() - 0.5) * r, 2, 0xff8a2a, { speed: 0.6, up: 2.2, life: 0.6, gravity: -1.5 });
+        }
       }
       const fade = Math.min(1, f.t / 0.8);
-      f.glow.scale.setScalar((2.2 + Math.sin(this.time * 13 + f.x) * 0.25) * fade);
-      for (const m of this.monsters.list) {
-        if (m.alive && Math.hypot(m.x - f.x, m.z - f.z) < FIRE_STICK.pool.radius + m.def.radius) this.monsters.ignite(m, burn.dps, burn.seconds);
+      f.glow.scale.setScalar(((flare ? 1.6 : 2.2) + Math.sin(this.time * (flare ? 21 : 13) + f.x) * 0.25) * fade);
+      if (!flare) {
+        for (const m of this.monsters.list) {
+          if (m.alive && Math.hypot(m.x - f.x, m.z - f.z) < FIRE_STICK.pool.radius + m.def.radius) this.monsters.ignite(m, burn.dps, burn.seconds);
+        }
       }
-      if (f.t <= 0) {
-        f.glow.removeFromParent();
-        f.glow.material.dispose();
-      }
+      if (f.t <= 0) this.removePool(f);
     }
     const before = this.pools.length;
     this.pools = this.pools.filter((f) => f.t > 0);
@@ -1445,7 +1865,7 @@ export class Game {
     this.shake = Math.max(this.shake, Math.max(0.4, 1.6 - dp / 10));
     vibrate(200);
     this.particles.emit(t.x, t.y + 0.3, t.z, 40, 0xff8a2a, { speed: 6, life: 0.8, gravity: 4 });
-    this.particles.emit(t.x, t.y + 0.3, t.z, 20, 0x7a6a5a, { speed: 3, life: 1.4, gravity: 1 });
+    this.particles.emit(t.x, t.y + 0.3, t.z, 20, 0x6e7073, { speed: 3, life: 1.4, gravity: 1 });
     // damage falls off with distance, and walls block it (§9.3)
     const hits = (x: number, z: number) => {
       const d = Math.hypot(x - t.x, z - t.z);
@@ -1494,12 +1914,12 @@ export class Game {
     this.view!.breach(m, xx, yy, d);
     const wx = d === 1 ? (xx + 1) * CELL : (xx + 0.5) * CELL;
     const wz = d === 1 ? (yy + 0.5) * CELL : (yy + 1) * CELL;
-    this.particles.emit(wx, 1.5, wz, 24, 0x8a7a68, { speed: 3, life: 1.2, gravity: 8, spread: 1.5 });
+    this.particles.emit(wx, 1.5, wz, 24, 0x86888b, { speed: 3, life: 1.2, gravity: 8, spread: 1.5 });
     this.mask.setMaze(m);
     this.monsters.mazeChanged(m);
     this.flowDirty = true;
     this.lastPlayerCell = -1;
-    this.sigilFrom = -1;
+    this.guideKey = '';
     this.minimap!.refresh();
     this.ui.toast('The blast broke through a wall!');
   }
@@ -1521,13 +1941,22 @@ export class Game {
     } else if (this.altar && Math.hypot(p.x - this.altar.x, p.z - this.altar.z) < 2.7 && this.inv.runes > 0) {
       label = `Place rune${this.inv.runes > 1 ? 's' : ''} ◆`;
       this.interaction = () => this.placeRunes();
+    } else if (this.opening) {
+      label = `Opening… ${Math.round((this.opening.progress / CHEST.openSeconds) * 100)}%`;
+      this.interaction = () => (this.opening = null);
     } else {
+      const chest = this.chests.nearest(p.x, p.z, 1.9);
       const it = this.items.nearest(p.x, p.z, 1.5);
-      if (it) {
+      if (chest && (!it || Math.hypot(chest.x - p.x, chest.z - p.z) < Math.hypot(it.x - p.x, it.z - p.z))) {
+        label = 'Open chest';
+        this.interaction = () => this.startOpening(chest);
+        this.tip('chest', 'A stone chest: opening it takes 2 seconds and makes noise.');
+      } else if (it) {
         const def = ITEMS[it.kind];
-        if (def.slot === 'fuel') {
-          if (this.inv.torch < TORCH_BURN * 0.9) this.pickUp(it);
-          else label = null;
+        if (def.slot === 'instant') {
+          const why = this.instantBlocked(it.kind);
+          if (!why) this.pickUp(it);
+          else label = why;
         } else if (def.slot === 'weapon') {
           if (this.inv.weapon === 'fists') this.pickUp(it);
           else {
@@ -1536,7 +1965,7 @@ export class Game {
           }
         } else if (this.inv.hasRoom(it.kind)) this.pickUp(it);
         else {
-          label = 'Backpack full';
+          label = `${def.icon} Backpack full`;
           this.interaction = () => this.ui.toast('Backpack full: hold a slot to drop something');
         }
       }
@@ -1544,32 +1973,97 @@ export class Game {
     this.ui.hud.action(label);
   }
 
+  /** Why an instant item is left lying (null = take it now). */
+  private instantBlocked(kind: ItemKind): string | null {
+    if (kind === 'torch' && this.inv.torch >= TORCH_BURN * 0.9) return '🕯 Torch (yours is still fresh)';
+    if (kind === 'satchel' && this.inv.satchel) return '🎒 You already have a satchel';
+    if (kind === 'vest' && this.inv.armor >= 120) return '🧥 Your vest is still good';
+    return null;
+  }
+
   /** The Interact button or E key. */
   interact(): void {
     this.interaction?.();
   }
 
+  private startOpening(c: Chest): void {
+    this.opening = c;
+    c.progress = 0;
+    this.avatar.oneShot('interact', CHEST.openSeconds);
+    // prying a stone lid makes noise (§4.3)
+    this.makeNoise(CHEST.noise);
+    this.audio.rattle(0, 0.6, 4);
+  }
+
+  private updateOpening(dt: number): void {
+    const c = this.opening;
+    if (!c) return;
+    const p = this.player;
+    if (Math.hypot(c.x - p.x, c.z - p.z) > 2.3 || this.downed > 0 || this.swing) {
+      c.progress = 0;
+      this.opening = null;
+      return;
+    }
+    c.progress += dt;
+    if (c.progress < CHEST.openSeconds) return;
+    c.opened = true;
+    this.opening = null;
+    this.stats.chests++;
+    this.meta.bump('chestsOpened');
+    this.audio.pickup();
+    // 2 items of Uncommon tier or better, set down in front of the chest
+    const dx = p.x - c.x;
+    const dz = p.z - c.z;
+    const d = Math.hypot(dx, dz) || 1;
+    for (let i = 0; i < CHEST.items; i++) {
+      const kind = rollItem(this.rng, { minTier: 'uncommon', rare: DIFFICULTY[this.difficulty].rare + 5, exclude: this.inv.satchel ? ['satchel'] : [] });
+      const side = (i - 0.5) * 0.9;
+      this.items.add(kind, c.x + (dx / d) * 0.9 - (dz / d) * side, c.z + (dz / d) * 0.9 + (dx / d) * side, { touched: true });
+    }
+    this.particles.emit(c.x, 0.8, c.z, 16, 0xe9c46a, { speed: 1.5, up: 1.5, life: 1, gravity: -0.5 });
+    this.ui.toast('The chest is open');
+  }
+
   private pickUp(it: WorldItem): void {
     const def = ITEMS[it.kind];
     const p = this.player;
-    if (def.slot === 'fuel') {
-      this.inv.torch = TORCH_BURN;
-      this.ui.toast('Torch relit');
+    if (def.slot === 'instant') {
+      switch (it.kind) {
+        case 'torch':
+          this.inv.torch = TORCH_BURN;
+          this.ui.toast('🕯 A fresh torch: 3 minutes of light');
+          break;
+        case 'satchel':
+          this.inv.addSatchel();
+          this.ui.hud.showBanner('SATCHEL', 'Two more backpack slots for the rest of this run', 3);
+          break;
+        case 'vest':
+          this.inv.wearVest();
+          this.ui.toast('🧥 Leather Vest: −20% damage');
+          break;
+        case 'lore': {
+          const text = LORE[Math.min(LORE.length, this.floorNo) - 1];
+          this.meta.addLore(this.floorNo);
+          this.ui.hud.showBanner('LORE STONE', text, 7);
+          this.audio.rune();
+          break;
+        }
+      }
     } else if (def.slot === 'weapon') {
       const old = this.inv.equip(it.kind as WeaponKind, it.durability ?? WEAPONS[it.kind as WeaponKind].durability);
       if (old) this.items.add(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability, touched: true });
-      this.ui.toast(`${def.name} equipped`);
+      this.ui.toast(`${def.icon} ${def.name} · ${def.hint}`);
       this.ui.hud.flashSlot(-1);
     } else {
-      if (!this.inv.addToPack(it.kind, it.count)) return;
+      if (!this.inv.addToPack(it.kind, it.count, it.charge)) return;
       this.ui.hud.flashSlot(this.inv.pack.findIndex((s) => s?.kind === it.kind));
       if (it.kind === 'rune') {
         this.audio.rune();
         const total = this.inv.runes + this.runesPlaced;
         this.ui.hud.showBanner('RUNE STONE', `${total} of 3 found — bring ${total > 1 ? 'them' : 'it'} to the altar in the middle`, 3);
-      } else this.ui.toast(`${def.name} picked up`);
+      } else this.ui.toast(`${def.icon} ${def.name} · ${def.hint}`);
     }
-    if (it.kind !== 'rune') this.audio.pickup();
+    if (it.kind !== 'rune' && it.kind !== 'lore') this.audio.pickup();
     this.avatar.oneShot('pickup', 0.45);
     this.items.remove(it);
     this.updateObjective();
@@ -1628,9 +2122,71 @@ export class Game {
         break;
       }
       case 'grenade':
-        // a quick throw straight ahead (hold the Throw button to aim)
+      case 'flare':
+        // the first tap readies it for the Throw button; tapping the ready one throws it straight ahead
+        if (this.throwable !== s.kind) {
+          this.selectedThrow = s.kind;
+          this.ui.toast(`${ITEMS[s.kind].icon} ${ITEMS[s.kind].name} ready: hold the throw button to aim, or tap again to throw`);
+        } else {
+          this.inv.takeOne(index);
+          this.launch(s.kind);
+        }
+        break;
+      case 'flint':
+        if (this.inv.torch >= TORCH_BURN - 1) {
+          this.ui.toast('Your torch is burning fine');
+          return;
+        }
         this.inv.takeOne(index);
-        this.launch('grenade');
+        this.inv.torch = TORCH_BURN;
+        this.particles.emit(p.x, 1.2, p.z, 14, 0xffd080, { speed: 2, life: 0.4 });
+        this.audio.hit(0, false);
+        this.ui.toast('✨ Torch relit with flint');
+        break;
+      case 'goggles':
+        if (this.inv.gogglesSlot === index) {
+          this.inv.gogglesSlot = -1;
+          this.ui.toast('Goggles off: torch back in hand');
+        } else {
+          this.inv.gogglesSlot = index;
+          this.ui.toast(`🥽 Night vision on · ${Math.ceil(s.charge ?? 0)} s of battery · the torch is put away`);
+          this.tip('goggles', 'With the torch put away, monsters spot you from much closer.');
+        }
+        this.audio.tick(false);
+        break;
+      case 'shield':
+        if (this.inv.shieldSlot === index) {
+          this.inv.shieldSlot = -1;
+          this.ui.toast('Shield lowered: torch back in hand');
+        } else {
+          this.inv.shieldSlot = index;
+          this.ui.toast('🛡 Shield raised: blocks 70% from the front · the torch is put away');
+        }
+        this.audio.hit(0, false);
+        break;
+      case 'chalk':
+        this.drawChalk(index);
+        break;
+      case 'compass':
+        this.inv.takeOne(index);
+        this.compassT = COMPASS.seconds;
+        this.guideKey = '';
+        this.ui.toast(`🧭 The needle swings toward ${this.compassTarget().name}`);
+        this.audio.tick(false);
+        break;
+      case 'mapscroll': {
+        this.inv.takeOne(index);
+        const m = this.floor.maze;
+        this.minimap!.reveal(p.cellX, p.cellY, MAP_SCROLL.radius);
+        this.minimap!.markers = this.mapMarkers();
+        this.minimap!.refresh();
+        this.ui.toast('📜 The map around you is revealed (until the next Shift)');
+        this.audio.pickup();
+        void m;
+        break;
+      }
+      case 'phoenix':
+        this.ui.toast('🕊 The Phoenix Feather brings you back once when you fall. Just keep it.');
         break;
       case 'rune':
         this.ui.toast('Bring Rune Stones to the altar in the middle of the floor');
@@ -1640,15 +2196,98 @@ export class Game {
     }
   }
 
+  /** Chalk (§9.6): an X on the wall in front of you, or an arrow on the floor if no wall is close. */
+  private drawChalk(index: number): void {
+    const p = this.player;
+    const dx = -Math.sin(p.yaw);
+    const dz = -Math.cos(p.yaw);
+    const hit = raycastWalls(this.maze, p.x, p.z, dx, dz, 2.6);
+    if (hit < 2.5) {
+      // walls are axis-aligned: the face normal points back along the main axis of the look
+      const ax = Math.abs(dx) > Math.abs(dz);
+      const nx = ax ? -Math.sign(dx) : 0;
+      const nz = ax ? 0 : -Math.sign(dz);
+      this.marks.addWall(p.x + dx * hit, 1.5, p.z + dz * hit, nx, nz);
+    } else this.marks.addFloor(p.x + dx * 0.8, p.z + dz * 0.8, p.yaw);
+    this.inv.takeOne(index);
+    this.audio.footstep(false);
+  }
+
+  /** Where the compass points (§9.6): the nearest rune, else the altar once all are found, else the open exit. */
+  private compassTarget(): { name: string; cells: number[] } {
+    const m = this.floor.maze;
+    const cellOf = (x: number, z: number) => Math.floor(z / CELL) * m.w + Math.floor(x / CELL);
+    if (this.exit) return { name: 'the stairway', cells: [this.exit.cell] };
+    const runes = this.items.list.filter((i) => i.kind === 'rune').map((i) => cellOf(i.x, i.z));
+    if (this.inv.runes > 0 && (runes.length === 0 || this.inv.runes + this.runesPlaced >= 3)) return { name: 'the altar', cells: [this.floor.altar.y * m.w + this.floor.altar.x] };
+    if (runes.length) return { name: 'the nearest Rune Stone', cells: runes };
+    return { name: 'the altar', cells: [this.floor.altar.y * m.w + this.floor.altar.x] };
+  }
+
+  /** Map Scroll markers: runes and unopened chests. */
+  private mapMarkers(): { cell: number; color: string }[] {
+    const m = this.floor.maze;
+    const out = this.items.list.filter((i) => i.kind === 'rune').map((i) => ({ cell: Math.floor(i.z / CELL) * m.w + Math.floor(i.x / CELL), color: '#5b86ff' }));
+    for (const c of this.chests.list) if (!c.opened) out.push({ cell: c.cell, color: '#e9c46a' });
+    return out;
+  }
+
+  /** Goggle batteries drain while worn; the compass needle fades. */
+  private updateItemsInUse(dt: number): void {
+    const g = this.inv.goggles;
+    if (g) {
+      g.charge = Math.max(0, (g.charge ?? 0) - dt);
+      if (g.charge <= 0) {
+        this.inv.clearSlot(this.inv.gogglesSlot);
+        this.ui.toast('🥽 The goggles\' battery is dead');
+      } else if (g.charge < 10 && g.charge + dt >= 10) this.ui.toast('🥽 Goggle battery low');
+    }
+    if (this.compassT > 0) this.compassT = Math.max(0, this.compassT - dt);
+  }
+
   /** Hold a backpack slot: drop it. */
   dropSlot(index: number): void {
     if (this.state !== 'play' || this.downed > 0) return;
     const s = this.inv.pack[index];
     if (!s) return;
     const p = this.player;
-    this.inv.pack[index] = null;
-    this.items.add(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count, touched: true });
+    this.inv.clearSlot(index);
+    this.items.add(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count, charge: s.charge, touched: true });
     this.ui.toast(`Dropped ${ITEMS[s.kind].name}`);
+  }
+
+  /** Crouch toggle (§8.1): slow, quiet, harder to spot. */
+  toggleCrouch(): void {
+    if (this.state !== 'play') return;
+    this.player.crouching = !this.player.crouching;
+    this.ui.hud.crouch(this.player.crouching);
+  }
+
+  // ---------- tips (§14.4: contextual, once each) ----------
+
+  private tip(id: string, text: string): void {
+    if (this.tips.has(id)) return;
+    this.tips.add(id);
+    try {
+      localStorage.setItem(TIPS_KEY, JSON.stringify([...this.tips]));
+    } catch {
+      /* no storage */
+    }
+    this.ui.hud.tip(text);
+  }
+
+  private updateTips(): void {
+    const p = this.player;
+    if (this.inv.torch > 0 && this.inv.torch < 40) this.tip('torch-low', 'Your torch is dying. Find a 🕯 Torch, use ✨ Flint, or carry a 🔥 Fire Stick for light.');
+    if (p.tired) this.tip('tired', 'Low stamina slows you down. Stop sprinting for a moment to recover.');
+    for (const t of this.traps.list) {
+      if (t.seen && t.phase !== 'spent') {
+        this.tip('trap-seen', 'A trap! Darker floor plates set off spikes or darts. Step around them, or lure skeletons onto them.');
+        break;
+      }
+    }
+    if (this.inv.runes > 0) this.tip('rune', 'Carrying runes makes you louder. Bring them to the altar (gold on the map).');
+    if (this.monsters.list.some((m) => m.alive && m.state === 'chase')) this.tip('chase', 'Hold ⚔ for a heavy blow. Blunt weapons and fire break skeletons fastest.');
   }
 
   private descend(): void {
@@ -1658,24 +2297,80 @@ export class Game {
     this.audio.setRumble(0);
     this.ui.setFade(true);
     this.ui.hud.action(null);
+    this.cancelInput();
+    const done = this.floorNo;
+    this.meta.bump('floorsCleared');
+    const fast = this.meta.records.fastestFloor;
+    if (!fast || this.floorTime < fast) {
+      this.meta.records.fastestFloor = Math.round(this.floorTime);
+      this.meta.saveRecords();
+    }
+    const unlocked = this.meta.reachFloor(done + 1);
+    if (unlocked.length) window.setTimeout(() => this.ui.toast(`New starting kit: ${unlocked.join(', ')}`), 1800);
     window.setTimeout(() => {
-      const next = this.floorNo + 1;
-      // a full heal between floors on Normal (§2)
-      this.player.health = this.player.maxHealth;
-      this.startFloor(next);
-      this.state = 'play';
-      this.ui.setFade(false);
-      this.ui.hud.showBanner(`FLOOR ${next}`, 'The catacombs go deeper. More dead, fewer paths.', 4);
+      if (done === WARDEN.finalFloor && !this.endless) {
+        this.meta.bump('wins');
+        this.meta.bump('runs');
+        this.meta.clearRun();
+        this.ui.onVictory({ ...this.stats });
+      } else this.ui.onRest(done + 1);
     }, 1200);
   }
 
+  /** Past Floor 6 the run goes on as Endless (§2). */
+  endless = false;
+
+  /**
+   * The Rest Chamber (§17) between floors: health back by difficulty, then the next floor.
+   * Called by the UI when the player leaves the chamber.
+   */
+  leaveRest(next: number): void {
+    const p = this.player;
+    const heal = DIFFICULTY[this.difficulty].restHeal;
+    p.health = Number.isFinite(heal) ? Math.min(p.maxHealth, p.health + heal) : p.maxHealth;
+    this.startFloor(next);
+    this.saveRun();
+    this.state = 'play';
+    this.ui.setFade(false);
+    this.ui.hud.showBanner(`FLOOR ${next}`, next > WARDEN.finalFloor ? 'Endless: deeper, faster, more of the dead.' : 'The catacombs go deeper. More dead, fewer paths.', 4);
+  }
+
+  /**
+   * Swap Shrine (§17): give 2 backpack items, get 1 random item of a higher tier.
+   * Returns the new item, or null if it could not be done.
+   */
+  swapShrine(slots: number[]): ItemKind | null {
+    if (slots.length !== 2) return null;
+    const kinds = slots.map((i) => this.inv.pack[i]?.kind);
+    if (kinds.some((k) => !k || k === 'rune')) return null;
+    const order: ItemTier[] = ['common', 'uncommon', 'rare'];
+    const best = kinds.reduce<ItemTier>((t, k) => (order.indexOf(ITEMS[k!].tier) > order.indexOf(t) ? ITEMS[k!].tier : t), 'common');
+    slots.forEach((i) => this.inv.clearSlot(i));
+    const kind = rollItem(this.rng, { minTier: TIER_UP[best], rare: 25, exclude: this.inv.satchel ? ['satchel'] : [] });
+    const def = ITEMS[kind];
+    if (def.slot === 'weapon') {
+      const old = this.inv.equip(kind as WeaponKind);
+      if (old) this.inv.addToPack(old.kind as ItemKind, 1);
+    } else if (def.slot === 'instant') {
+      if (kind === 'satchel') this.inv.addSatchel();
+      else if (kind === 'vest') this.inv.wearVest();
+      else if (kind === 'torch') this.inv.torch = TORCH_BURN;
+    } else this.inv.addToPack(kind, def.uses);
+    this.checkpoint = this.inv.save();
+    return kind;
+  }
+
   /** Try the same floor again with a new layout and the inventory you entered it with. */
-  retry(): void {
+  retry(): boolean {
+    if (this.retries === 0) return false;
+    if (this.retries > 0) this.retries--;
     if (this.checkpoint) this.inv.load(this.checkpoint);
     this.player.health = this.player.maxHealth;
     this.player.stamina = 100;
+    this.player.crouching = false;
     this.startFloor(this.floorNo);
     this.state = 'play';
+    return true;
   }
 
   private updateSurvival(dt: number): void {
@@ -1702,9 +2397,9 @@ export class Game {
   }
 
   private onFootstep(sprint: boolean): void {
-    this.audio.footstep(sprint);
+    this.audio.footstep(sprint, this.player.crouching);
     if (this.state !== 'play') return;
-    this.makeNoise(sprint ? PLAYER.noiseSprint : PLAYER.noiseWalk);
+    this.makeNoise(sprint ? PLAYER.noiseSprint : this.player.crouching ? PLAYER.noiseCrouch : PLAYER.noiseWalk);
   }
 
   private makeNoise(radius: number): void {
@@ -1722,13 +2417,15 @@ export class Game {
       else this.aimRelease();
     } else if (!down) return;
     else if (code === 'KeyE') this.interact();
-    else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') this.useSlot(Number(code.slice(-1)) - 1);
+    else if (code === 'KeyX' || code === 'ControlLeft') this.toggleCrouch();
+    else if (/^Digit[1-5]$/.test(code)) this.useSlot(Number(code.slice(-1)) - 1);
   }
 
   private updateObjective(): void {
     let text: string;
     const have = this.inv.runes;
-    if (this.exit) text = '▼ Reach the stairway (green light)';
+    if (this.exit && this.warden?.alive && this.warden.canDie) text = '▼ The Warden guards the stairway (green light)';
+    else if (this.exit) text = '▼ Reach the stairway (green light)';
     else if (this.runesPlaced >= 3) text = 'Altar awake · the next Shift opens the way down';
     else if (have > 0) text = `◆ ${this.runesPlaced + have}/3 · Bring runes to the altar (gold on map)`;
     else text = `◆ ${this.runesPlaced}/3 · Find the Rune Stones (look in dead ends)`;
@@ -1738,30 +2435,59 @@ export class Game {
   private updateHud(dt: number): void {
     const hud = this.ui.hud;
     const p = this.player;
-    hud.vitals(p.health, p.maxHealth, p.stamina, p.tired, p.exhausted, this.inv.torch);
+    hud.vitals(p.health, p.maxHealth, p.stamina, p.tired, p.exhausted, this.inv.torchLit || this.inv.torch <= 0 ? this.inv.torch : -1);
+    hud.armor(this.inv.armor);
+    const w = this.warden;
+    // the Warden's bar shows while it hunts you, or whenever it is close
+    const wd = w ? Math.hypot(w.x - p.x, w.z - p.z) : Infinity;
+    const hunting = !!w && (w.state === 'chase' || w.state === 'attack' || w.state === 'roar' || w.state === 'charge' || w.state === 'stunned' || w.state === 'retreat');
+    const bossNear = !!w && w.alive && w.state !== 'rise' && ((hunting && wd < 24) || wd < 10);
+    hud.boss(bossNear ? w!.hp / w!.maxHp : null, w?.state === 'stunned');
+    this.minimap!.traps = this.traps.list.filter((t) => t.seen && t.phase !== 'spent').map((t) => t.spec.cell);
+    // burning flares show through walls (§9.3)
+    const mw = this.floor.maze.w;
+    this.minimap!.flares = this.pools.filter((f) => f.kind === 'flare').map((f) => Math.floor(f.z / CELL) * mw + Math.floor(f.x / CELL));
+    hud.slotsUsed(this.inv.shieldSlot, this.inv.gogglesSlot, this.selectedThrow ? this.inv.find(this.selectedThrow) : -1);
     const phase = this.shiftPhase === 'moving' ? 'moving' : this.shiftTimer <= SHIFT.bellAt ? 'warn' : 'calm';
     hud.shiftTimer(this.shiftTimer, phase, this.shiftTimer <= SHIFT.fastAt);
     hud.inventory(this.inv);
     hud.attackReady(this.attackCooldown <= 0);
     hud.attackCharge(this.attackDown ? chargeLevel(this.chargeT) : 0);
     hud.throwable(this.downed > 0 ? null : this.throwable, !!this.aiming);
-    hud.guide(this.guideAngle());
+    const g = this.guideAngle();
+    hud.guide(g ? g.angle : null, g?.label);
     hud.update(dt);
   }
 
   /**
-   * First game only (§14.4 tutorial): during the first warning, an arrow points along the path to
-   * the nearest sigil. Returns the arrow's angle (radians, left positive) or null.
+   * The guide arrow: during the first game's first warning it points along the path to the nearest
+   * sigil (§14.4 tutorial); while a Compass is active it points to its target (§9.6).
+   * Returns the arrow's angle (radians, left positive) and its label, or null.
    */
-  private guideAngle(): number | null {
+  private guideAngle(): { angle: number; label: string } | null {
     const p = this.player;
-    if (!this.tutorial || this.shiftPhase !== 'calm' || this.shiftTimer > SHIFT.bellAt || !p.alive) return null;
-    if (this.onSigil(p.x, p.z)) return null;
+    if (!p.alive || this.downed > 0) return null;
     const m = this.floor.maze;
+    let cells: number[];
+    let label: string;
+    let key: string;
+    if (this.tutorial && this.shiftPhase === 'calm' && this.shiftTimer <= SHIFT.bellAt) {
+      if (this.onSigil(p.x, p.z)) return null;
+      cells = this.floor.sigils;
+      label = 'Nearest sigil';
+      key = 'sigils';
+    } else if (this.compassT > 0) {
+      const t = this.compassTarget();
+      cells = t.cells;
+      label = `🧭 ${t.name.replace(/^the /, '')} · ${Math.ceil(this.compassT)}`;
+      key = `c:${cells.join(',')}`;
+    } else return null;
     const here = p.cellY * m.w + p.cellX;
-    if (here !== this.sigilFrom) {
-      this.sigilFrom = here;
-      bfs(m, this.floor.sigils, Infinity, this.sigilDist);
+    if (cells.includes(here)) return null;
+    if (this.guideDist.length !== m.w * m.h) this.guideDist = new Int32Array(m.w * m.h);
+    if (key + here !== this.guideKey) {
+      this.guideKey = key + here;
+      bfs(m, cells, Infinity, this.guideDist);
     }
     // walk a few steps down the distance field and point at that cell
     let c = here;
@@ -1775,13 +2501,55 @@ export class Game {
         const ny = y + DY[d];
         if (!inBounds(m, nx, ny)) continue;
         const nc = ny * m.w + nx;
-        if (this.sigilDist[nc] >= 0 && this.sigilDist[nc] < this.sigilDist[c]) next = nc;
+        if (this.guideDist[nc] >= 0 && this.guideDist[nc] < this.guideDist[c]) next = nc;
       }
       if (next < 0) break;
       c = next;
     }
     if (c === here) return null;
-    return angleTo(p, ((c % m.w) + 0.5) * CELL, (Math.floor(c / m.w) + 0.5) * CELL);
+    return { angle: angleTo(p, ((c % m.w) + 0.5) * CELL, (Math.floor(c / m.w) + 0.5) * CELL), label };
+  }
+
+  // ---------- sight ----------
+
+  /**
+   * How far you can see depends on your light (play-test request): nothing (3.5 m), a dying torch,
+   * a torch (9 m), the fire stick (14 m) or night goggles (18 m, green). The dark beyond is fog
+   * the colour of the void. Standing in the light of a sconce, flare or fire helps too.
+   */
+  private visionTarget(): number {
+    if (this.state === 'title') return VISION.torch;
+    if (this.inv.goggles) return VISION.goggles;
+    let v: number = VISION.dark;
+    if (this.inv.weapon === 'firestick') v = VISION.firestick;
+    else if (this.inv.torchLit) v = this.inv.torch >= 60 ? VISION.torch : VISION.embers + (VISION.torch - VISION.embers) * (this.inv.torch / 60);
+    else if (this.inv.torch <= 0 && !this.inv.shield) v = VISION.dark + 0.5;
+    // other lights nearby
+    const p = this.player;
+    for (let slot = 1; slot < this.lights.length; slot++) {
+      const l = this.lights[slot];
+      if (l.intensity < 1) continue;
+      const d = Math.hypot(l.position.x - p.x, l.position.z - p.z);
+      if (d < l.distance * 0.7) v = Math.max(v, Math.min(VISION.torch + 1, l.distance));
+    }
+    return v;
+  }
+
+  private updateVision(dt: number): void {
+    const target = this.visionTarget();
+    // widen fast (you light something), close in more slowly (your eyes adjust)
+    const k = target > this.visionFar ? 3 : 1.2;
+    this.visionFar += (target - this.visionFar) * Math.min(1, dt * k);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.far = Math.min(this.preset.viewDistance, this.visionFar);
+    fog.near = Math.min(fog.far * 0.3, 2.5);
+    // night vision: green, bright ambient light, no colour
+    const nvOn = this.inv.goggles && this.state !== 'title' ? 1 : 0;
+    this.nv += (nvOn - this.nv) * Math.min(1, dt * 5);
+    fog.color.copy(DARK_FOG).lerp(NV_FOG, this.nv);
+    (this.scene.background as THREE.Color).copy(fog.color);
+    this.hemi.color.copy(HEMI_SKY).lerp(HEMI_NV, this.nv);
+    this.ui.hud.nightVision(this.nv > 0.5);
   }
 
   // ---------- lights ----------
@@ -1805,16 +2573,24 @@ export class Game {
     const torch = this.lights[0];
     torch.position.copy(this.tmpV);
     const fuel = this.inv.torch;
-    const strength = fuel <= 0 ? 0.12 : fuel < 60 ? 0.55 + 0.45 * (fuel / 60) : 1;
+    // the torch is dark while put away (shield raised, goggles on) and dim when low on fuel
+    const strength = !this.inv.torchLit ? 0 : fuel < 60 ? 0.55 + 0.45 * (fuel / 60) : 1;
     const flicker = 0.88 + Math.sin(this.time * 9.3) * 0.06 + Math.sin(this.time * 23.1) * 0.04 + (Math.random() - 0.5) * 0.04;
     torch.intensity = 6.5 * flicker * strength;
     torch.distance = TORCH_RADIUS * (0.5 + 0.5 * strength);
+    if (fuel <= 0 && !this.inv.shield && !this.inv.goggles) {
+      // embers: a faint red glow
+      torch.intensity = 0.8 * flicker;
+      torch.distance = 3;
+    }
     if (this.inv.weapon === 'firestick') {
-      // a burning stick lights 5 m around you even when the torch is out (§9.2)
-      torch.intensity = Math.max(torch.intensity, 4.2 * flicker);
+      // the burning stick lights a much wider area than the torch (play-test request)
+      torch.intensity = Math.max(torch.intensity, 9 * flicker);
       torch.distance = Math.max(torch.distance, FIRE_STICK.light);
     }
-    mask.setLight(0, torch.position.x, torch.position.z, TORCH_RADIUS, true);
+    const radius = Math.max(3, torch.distance);
+    mask.setLight(0, torch.position.x, torch.position.z, radius, true, radius !== this.lightRadius0);
+    this.lightRadius0 = radius;
 
     // a burning fire pool borrows the last light slot from the sconces while it burns
     const pool = this.pools.length ? this.pools[this.pools.length - 1] : null;
@@ -1822,6 +2598,7 @@ export class Game {
     if (poolSlot !== this.poolSlot) {
       if (this.poolSlot > 0) {
         this.lights[this.poolSlot].intensity = 0;
+        this.lights[this.poolSlot].color.setHex(0xffd9bc);
         this.lightTarget[this.poolSlot] = 0;
       }
       this.poolSlot = poolSlot;
@@ -1831,9 +2608,10 @@ export class Game {
       const l = this.lights[poolSlot];
       this.slotSconce[poolSlot] = -1;
       l.position.set(pool.x, 0.7, pool.z);
-      l.distance = FIRE_STICK.pool.light;
-      l.intensity = 5 * flicker * Math.min(1, pool.t / 0.8);
-      mask.setLight(poolSlot, pool.x, pool.z, FIRE_STICK.pool.light, true);
+      l.distance = pool.light;
+      l.color.setHex(pool.kind === 'flare' ? 0xff5040 : 0xffd9bc);
+      l.intensity = (pool.kind === 'flare' ? 6 : 5) * flicker * Math.min(1, pool.t / 0.8);
+      mask.setLight(poolSlot, pool.x, pool.z, pool.light, true);
     }
 
     // other slots: nearest wall sconces by path distance, re-picked when the player changes cell
@@ -1905,6 +2683,22 @@ export class Game {
       }
       this.statFrames = this.statTime = this.statMs = 0;
     }
+  }
+
+  /** Seconds spent on the current (or just finished) floor. */
+  get floorSeconds(): number {
+    return this.floorTime;
+  }
+
+  /**
+   * Main menu from the death screen: that costs the retry, as Try again would (§2),
+   * so Continue starts the floor again at full health with one try fewer.
+   */
+  abandonAfterDeath(): void {
+    if (this.state !== 'dead' || this.retries === 0) return;
+    if (this.retries > 0) this.retries--;
+    this.player.health = this.player.maxHealth;
+    this.saveRun();
   }
 
   /** Debug/test hooks. */

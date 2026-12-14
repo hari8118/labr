@@ -319,7 +319,7 @@ export class Ambience {
     osc.stop(t + 0.15);
   }
 
-  footstep(sprinting: boolean): void {
+  footstep(sprinting: boolean, crouching = false): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
@@ -330,7 +330,7 @@ export class Ambience {
     bp.frequency.value = 350 + Math.random() * 250;
     bp.Q.value = 1.2;
     const g = ctx.createGain();
-    const vol = sprinting ? 0.5 : 0.3;
+    const vol = sprinting ? 0.5 : crouching ? 0.08 : 0.3;
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
     src.connect(bp).connect(g);

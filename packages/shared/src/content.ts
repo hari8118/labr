@@ -66,32 +66,74 @@ export const SHIFT = {
 } as const;
 
 // ---------- items (§9) ----------
-export type ItemKind = 'rune' | 'bat' | 'sword' | 'firestick' | 'grenade' | 'medkit' | 'herbs' | 'torch';
+export type ItemKind =
+  | 'rune'
+  | 'bat'
+  | 'sword'
+  | 'firestick'
+  | 'grenade'
+  | 'flare'
+  | 'medkit'
+  | 'herbs'
+  | 'torch'
+  | 'flint'
+  | 'goggles'
+  | 'chalk'
+  | 'compass'
+  | 'mapscroll'
+  | 'satchel'
+  | 'vest'
+  | 'shield'
+  | 'phoenix'
+  | 'lore';
 export type WeaponKind = 'fists' | 'bat' | 'sword' | 'firestick';
+/** §9.7 spawn tiers: Common 60% / Uncommon 30% / Rare 10%. */
+export type ItemTier = 'common' | 'uncommon' | 'rare';
+export const TIER_ODDS: Record<ItemTier, number> = { common: 60, uncommon: 30, rare: 10 };
 
 export interface ItemDef {
   name: string;
-  /** weapon: goes to the main hand. pack: takes a backpack slot. fuel: refills the torch at once. */
-  slot: 'weapon' | 'pack' | 'fuel';
+  /** weapon: the main hand. pack: a backpack slot. instant: used the moment it is picked up. */
+  slot: 'weapon' | 'pack' | 'instant';
+  /** Most of one kind in a slot (for items with uses: the most uses). */
   stack: number;
-  /** Spawn weight (0 = never spawns loose). */
+  /** One pickup adds this much to the slot's count (marks for chalk, uses for compass and flint). */
+  uses: number;
+  tier: ItemTier;
+  /** Spawn weight within its tier (0 = never spawns loose). */
   weight: number;
   icon: string;
+  /** One line shown when it is picked up. */
+  hint: string;
 }
 
 export const ITEMS: Record<ItemKind, ItemDef> = {
-  rune: { name: 'Rune Stone', slot: 'pack', stack: 1, weight: 0, icon: '◆' },
-  bat: { name: 'Baseball Bat', slot: 'weapon', stack: 1, weight: 4, icon: '🏏' },
-  sword: { name: 'Sword', slot: 'weapon', stack: 1, weight: 1.5, icon: '🗡' },
-  firestick: { name: 'Fire Stick', slot: 'weapon', stack: 1, weight: 2.5, icon: '🔥' },
-  grenade: { name: 'Grenade', slot: 'pack', stack: 3, weight: 2.5, icon: '💣' },
-  medkit: { name: 'Medkit', slot: 'pack', stack: 2, weight: 3, icon: '✚' },
-  herbs: { name: 'Herbs', slot: 'pack', stack: 3, weight: 2.5, icon: '🌿' },
-  torch: { name: 'Torch', slot: 'fuel', stack: 1, weight: 4.5, icon: '🕯' },
+  rune: { name: 'Rune Stone', slot: 'pack', stack: 1, uses: 1, tier: 'rare', weight: 0, icon: '◆', hint: 'Bring it to the altar' },
+  bat: { name: 'Baseball Bat', slot: 'weapon', stack: 1, uses: 1, tier: 'common', weight: 12, icon: '🏏', hint: 'Blunt: breaks skeletons' },
+  sword: { name: 'Sword', slot: 'weapon', stack: 1, uses: 1, tier: 'uncommon', weight: 9, icon: '🗡', hint: 'Long reach, heavy' },
+  firestick: { name: 'Fire Stick', slot: 'weapon', stack: 1, uses: 1, tier: 'common', weight: 8, icon: '🔥', hint: 'Lights a wide area · burns · can be thrown' },
+  grenade: { name: 'Grenade', slot: 'pack', stack: 3, uses: 1, tier: 'uncommon', weight: 8, icon: '💣', hint: 'Hold the throw button to aim' },
+  flare: { name: 'Flare', slot: 'pack', stack: 2, uses: 1, tier: 'uncommon', weight: 7, icon: '🎇', hint: 'Throw it: bright red light for 30 s' },
+  medkit: { name: 'Medkit', slot: 'pack', stack: 2, uses: 1, tier: 'common', weight: 7, icon: '✚', hint: '+60 health' },
+  herbs: { name: 'Herbs', slot: 'pack', stack: 3, uses: 1, tier: 'common', weight: 12, icon: '🌿', hint: '+20 health' },
+  torch: { name: 'Torch', slot: 'instant', stack: 1, uses: 1, tier: 'common', weight: 16, icon: '🕯', hint: 'A fresh torch: 3 minutes of light' },
+  flint: { name: 'Flint', slot: 'pack', stack: 6, uses: 3, tier: 'uncommon', weight: 5, icon: '✨', hint: 'Tap to relight your torch fully' },
+  goggles: { name: 'Night Goggles', slot: 'pack', stack: 1, uses: 1, tier: 'uncommon', weight: 9, icon: '🥽', hint: 'Tap to see in the dark (battery)' },
+  chalk: { name: 'Chalk', slot: 'pack', stack: 40, uses: 20, tier: 'common', weight: 6, icon: '🖍', hint: 'Tap to mark a wall (a Shift erases marks)' },
+  compass: { name: 'Compass', slot: 'pack', stack: 4, uses: 2, tier: 'uncommon', weight: 5, icon: '🧭', hint: 'Tap: points the way for 20 s' },
+  mapscroll: { name: 'Map Scroll', slot: 'pack', stack: 2, uses: 1, tier: 'uncommon', weight: 5, icon: '📜', hint: 'Tap: reveals the map around you' },
+  satchel: { name: 'Satchel', slot: 'instant', stack: 1, uses: 1, tier: 'rare', weight: 4, icon: '🎒', hint: '+2 backpack slots for this run' },
+  vest: { name: 'Leather Vest', slot: 'instant', stack: 1, uses: 1, tier: 'uncommon', weight: 4, icon: '🧥', hint: 'Armor: −20% damage' },
+  shield: { name: 'Wooden Shield', slot: 'pack', stack: 1, uses: 1, tier: 'uncommon', weight: 4, icon: '🛡', hint: 'Tap to raise it (puts the torch away)' },
+  phoenix: { name: 'Phoenix Feather', slot: 'pack', stack: 1, uses: 1, tier: 'rare', weight: 3, icon: '🕊', hint: 'Brings you back once when you fall' },
+  lore: { name: 'Lore Stone', slot: 'instant', stack: 1, uses: 1, tier: 'rare', weight: 0, icon: '🗿', hint: 'A piece of the story' },
 };
 
-/** Elites always drop one of these (Uncommon or better, §11.2). */
-export const ELITE_LOOT: readonly ItemKind[] = ['sword', 'grenade', 'medkit'];
+/** Items whose slot also tracks a charge: goggle battery (seconds) and shield points (§9.5). */
+export const ITEM_CHARGE: Partial<Record<ItemKind, number>> = { goggles: 90, shield: 120 };
+export const ELITE_LOOT: readonly ItemKind[] = ['sword', 'grenade', 'medkit', 'goggles', 'vest'];
+/** What a fallen skeleton sometimes drops (22%). */
+export const DROP_LOOT: readonly ItemKind[] = ['medkit', 'herbs', 'grenade', 'torch', 'flare'];
 
 export type DamageType = 'blunt' | 'slash' | 'fire' | 'explosive';
 
@@ -146,8 +188,35 @@ export const HEAVY_ATTACK = { holdSeconds: 0.6, damage: 1.8, stamina: 2, knockba
 export const GRENADE = { fuse: 2.5, damage: 80, minDamage: 20, radius: 3.5, throwSpeed: 11, breachRadius: 1.0 } as const;
 /** Throws (§10): a 10° aim-assist cone toward monsters within range. */
 export const THROW = { aimAssistDeg: 10, aimAssistRange: 16 } as const;
-/** Fire Stick (§9.2): a 5 m light in the hand; thrown once it leaves a burning pool for 5 s. */
-export const FIRE_STICK = { light: 5, pool: { radius: 1.7, seconds: 5, light: 6 } } as const;
+/**
+ * Fire Stick (§9.2): a big light in the hand (14 m: the player asked for it to light much farther
+ * than the torch); thrown once it leaves a burning pool for 5 s.
+ */
+export const FIRE_STICK = { light: 14, pool: { radius: 1.7, seconds: 5, light: 7 } } as const;
+/** Flare (§9.3): thrown, burns red for 30 s and lights 10 m around it. */
+export const FLARE = { seconds: 30, light: 10 } as const;
+
+/**
+ * How far you can see (meters): beyond this the darkness swallows everything. It depends on what
+ * lights your way: nothing, a dying torch, a torch, the fire stick, or night goggles.
+ */
+export const VISION = { dark: 3.5, embers: 4.5, torch: 9, firestick: 14, goggles: 18 } as const;
+
+/** Night Goggles: green night vision, the torch is put away while they are on (monsters see you less). */
+export const GOGGLES = { battery: 90 } as const;
+/** Leather Vest (§9.5): −20% damage until its 150 points are used up. */
+export const VEST = { reduce: 0.2, points: 150 } as const;
+/** Wooden Shield (§9.5): blocks 70% of damage from the front while not attacking. 120 points. */
+export const SHIELD = { block: 0.7, points: 120, arcDeg: 120 } as const;
+/** Compass (§9.6): points the way for 20 s. Map Scroll: reveals 10 cells around you. */
+export const COMPASS = { seconds: 20 } as const;
+export const MAP_SCROLL = { radius: 10 } as const;
+/** Phoenix Feather (solo): an automatic revive once, at this much health. */
+export const PHOENIX = { health: 50, invulnerable: 3 } as const;
+/** Satchel: +2 backpack slots for the rest of the run. */
+export const PACK_SLOTS = { base: 3, satchel: 5 } as const;
+/** Cache Nook chests (§4.3): opening takes 2 s and makes noise; 2 items of Uncommon tier or better. */
+export const CHEST = { openSeconds: 2, noise: 14, items: 2 } as const;
 /** Healing over time (§9.6): Medkit +60 over 2 s, Herbs +20 over 5 s. */
 export const HEALS = { medkit: { amount: 60, seconds: 2 }, herbs: { amount: 20, seconds: 5 } } as const;
 export const MEDKIT_HEAL = HEALS.medkit.amount;
@@ -177,13 +246,16 @@ export const PLAYER = {
   noiseGrenade: 40,
   /** Carrying Rune Stones makes every noise this much louder (§8.2). */
   noiseRunes: 2,
+  /** Crouching: footsteps carry 1 m and monsters spot you at 70% of the range (§8.2). */
+  noiseCrouch: 1,
+  crouchSeen: 0.7,
 } as const;
 
 /** §11.4 and §19.6: far, unseen monsters are recycled; distant ones think less often. */
 export const MONSTER_RULES = { recycleSteps: 20, recycleAfter: 30, farRange: 30, farThink: 1.0, think: 0.2 } as const;
 
 // ---------- monsters (§11) ----------
-export type MonsterKind = 'crawler' | 'stalker' | 'knight';
+export type MonsterKind = 'crawler' | 'stalker' | 'knight' | 'warden';
 
 export interface MonsterDef {
   name: string;
@@ -206,6 +278,10 @@ export interface MonsterDef {
   heavy: boolean;
   /** Eye glow colour. */
   eyes: number;
+  /** Backs away from fire (a held fire stick, fire pools, flares) for a few seconds (§11.2 flee). */
+  fearsFire?: boolean;
+  /** Body tint (the Warden is pale stone). */
+  tint?: number;
 }
 
 export const MONSTERS: Record<MonsterKind, MonsterDef> = {
@@ -216,13 +292,13 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     wanderSpeed: 1.3,
     chaseSpeed: 4.4,
     damage: 8,
-    reach: 1.7,
+    reach: 2.0,
     windup: 0.42,
     cooldown: 1.2,
     weak: { blunt: 1.5, slash: 0.75, fire: 1.5, explosive: 1.5 },
     crush: 1,
-    scale: 1,
-    radius: 0.38,
+    scale: 1.32,
+    radius: 0.46,
     heavy: false,
     eyes: 0xff5a2a,
   },
@@ -233,15 +309,16 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     wanderSpeed: 1.5,
     chaseSpeed: 4.9,
     damage: 11,
-    reach: 1.8,
+    reach: 2.1,
     windup: 0.38,
     cooldown: 1.0,
     weak: { blunt: 1.5, slash: 0.75, fire: 1.5, explosive: 1.5 },
     crush: 1,
-    scale: 1.04,
-    radius: 0.38,
+    scale: 1.42,
+    radius: 0.48,
     heavy: false,
     eyes: 0x9b6bff,
+    fearsFire: true,
   },
   knight: {
     name: 'Bone Knight',
@@ -250,14 +327,113 @@ export const MONSTERS: Record<MonsterKind, MonsterDef> = {
     wanderSpeed: 1.1,
     chaseSpeed: 2.7,
     damage: 24,
-    reach: 2.1,
+    reach: 2.6,
     windup: 0.7,
     cooldown: 1.8,
     weak: { blunt: 1.5, slash: 0.6, fire: 1.2, explosive: 2 },
     crush: 0.5,
-    scale: 1.22,
-    radius: 0.5,
+    scale: 1.75,
+    radius: 0.66,
     heavy: true,
     eyes: 0xff2020,
   },
+  /**
+   * The Warden (§11.3): a huge stone-pale knight that hunts by sound. On Floors 3–5 it cannot die:
+   * at 0 HP it is stunned for 15 s, then retreats. On Floor 6 it guards the stairway and can be killed.
+   */
+  warden: {
+    name: 'The Warden',
+    model: 'skel_warrior',
+    health: 1200,
+    wanderSpeed: 2.2,
+    chaseSpeed: 3.0,
+    damage: 45,
+    reach: 3.0,
+    windup: 0.75,
+    cooldown: 2.2,
+    weak: { blunt: 1, slash: 0.8, fire: 1, explosive: 1.5 },
+    crush: 0,
+    scale: 2.5,
+    radius: 0.9,
+    heavy: true,
+    eyes: 0xff1a1a,
+    tint: 0xb8b4ac,
+  },
 };
+
+/** §11.3 The Warden's rules. */
+export const WARDEN = {
+  /** Floors where it appears (from the 2nd Shift on Floors 3–5; at the stairway on Floor 6). */
+  fromFloor: 3,
+  fromShift: 2,
+  finalFloor: 6,
+  charge: { speed: 7, seconds: 2, roar: 1, every: 9, minDist: 5, maxDist: 16 },
+  hearRange: 30,
+  stunSeconds: 15,
+  grenadeStun: 5,
+  fireBackOff: 3,
+} as const;
+
+// ---------- difficulty (§2) ----------
+export type Difficulty = 'easy' | 'normal' | 'hard' | 'hardcore';
+
+export interface DifficultyDef {
+  name: string;
+  /** Shift timer multiplier. */
+  shift: number;
+  /** Off a sigil at a Shift: lose this share of max health; 'downed' knocks you down, 'death' kills. */
+  crush: number | 'downed' | 'death';
+  monsterDamage: number;
+  /** Loose item count multiplier. */
+  items: number;
+  /** Tries of a floor per run (Infinity = unlimited). */
+  retries: number;
+  /** Health back in the Rest Chamber between floors (Infinity = full). */
+  restHeal: number;
+  /** Rare item odds (%). */
+  rare: number;
+  /** Explosive damage to yourself (friendly fire). */
+  selfBlast: number;
+}
+
+export const DIFFICULTY: Record<Difficulty, DifficultyDef> = {
+  easy: { name: 'Easy', shift: 1.2, crush: 0.3, monsterDamage: 0.7, items: 1.3, retries: Infinity, restHeal: Infinity, rare: 10, selfBlast: 0.3 },
+  normal: { name: 'Normal', shift: 1, crush: 0.6, monsterDamage: 1, items: 1, retries: Infinity, restHeal: Infinity, rare: 10, selfBlast: 0.5 },
+  hard: { name: 'Hard', shift: 0.9, crush: 'downed', monsterDamage: 1.3, items: 0.85, retries: 3, restHeal: 50, rare: 7, selfBlast: 0.75 },
+  hardcore: { name: 'Hardcore', shift: 0.8, crush: 'death', monsterDamage: 1.5, items: 0.7, retries: 0, restHeal: 30, rare: 7, selfBlast: 1 },
+};
+
+// ---------- starting kits (§17) ----------
+export type KitName = 'wanderer' | 'brawler' | 'medic' | 'scout' | 'demolisher' | 'pyro';
+
+export interface KitDef {
+  name: string;
+  /** Items in the backpack (or hand, for a weapon). Everyone also starts with a lit torch. */
+  items: { kind: ItemKind; count?: number }[];
+  /** Deepest floor reached needed to unlock it (0 = from the start). */
+  unlockFloor: number;
+  unlockText: string;
+}
+
+/** §17 kits. Candles and glow sticks are not in the game yet: the Medic gets a Medkit + Herbs and the Scout night goggles. */
+export const KITS: Record<KitName, KitDef> = {
+  wanderer: { name: 'Wanderer', items: [{ kind: 'chalk', count: 20 }], unlockFloor: 0, unlockText: 'Default' },
+  brawler: { name: 'Brawler', items: [{ kind: 'bat' }], unlockFloor: 2, unlockText: 'Reach Floor 2' },
+  medic: { name: 'Medic', items: [{ kind: 'medkit' }, { kind: 'herbs', count: 2 }], unlockFloor: 3, unlockText: 'Finish Floor 2' },
+  scout: { name: 'Scout', items: [{ kind: 'compass', count: 2 }, { kind: 'mapscroll' }, { kind: 'goggles' }], unlockFloor: 3, unlockText: 'Reach Floor 3' },
+  demolisher: { name: 'Demolisher', items: [{ kind: 'grenade', count: 2 }], unlockFloor: 4, unlockText: 'Reach Floor 4' },
+  pyro: { name: 'Pyro', items: [{ kind: 'firestick' }, { kind: 'flint', count: 3 }], unlockFloor: 5, unlockText: 'Reach Floor 5' },
+};
+
+/** Rest Chamber Swap Shrine (§17): trade 2 items for 1 random item of a higher tier. */
+export const SWAP_SHRINE = { give: 2 } as const;
+
+/** Lore Stones: one per floor (§3). */
+export const LORE: readonly string[] = [
+  'The first Seekers came for the Heart of the mountain. The mountain came for them.',
+  'Every five minutes the stone breathes. Those who stood on the old sigils lived to write this.',
+  'The dead here do not rest. They were Seekers too, before the walls closed on them.',
+  'The Warden was the first keeper of the labyrinth. It still keeps it, and it still listens.',
+  'Fire was the only friend we had. The skeletons that remember burning keep their distance.',
+  'At the bottom the walls stop moving. What waits there has been waiting since the mountain was young.',
+];

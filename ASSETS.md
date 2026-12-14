@@ -8,8 +8,10 @@ the game can be sold on the Play Store without attribution requirements. We cred
 | KayKit Adventurers Character Pack 1.0 | Hero (Rogue, hooded), sword, grenade (bomb) | Kay Lousberg | CC0 1.0 | https://github.com/KayKit-Game-Assets/kaykit-character-pack-adventures-1.0 |
 | KayKit Skeletons Character Pack 1.0 | Bone Crawler (Skeleton Minion), Grave Stalker (Skeleton Rogue), Bone Knight (Skeleton Warrior), their blade and axe, and all character animations | Kay Lousberg | CC0 1.0 | https://github.com/KayKit-Game-Assets/kaykit-character-pack-skeletons-1.0 |
 
-Made in code (no external files): stone wall, floor and ceiling textures, the bat, fire stick, torch,
-medkit, herbs and Rune Stone models, the altar and stairway, particles, and every sound (Web Audio).
+Made in code (no external files): the grey stone wall, floor and ceiling textures; the bat, fire stick, torch,
+medkit, herbs, Rune Stone, flare, flint, night goggles, chalk, compass, map scroll, satchel, leather vest,
+wooden shield, phoenix feather, lore stone and stone chest models; the traps; the altar and stairway; particles;
+and every sound (Web Audio). The Warden is the KayKit Skeleton Warrior, scaled up and tinted pale stone.
 
 ## Rebuilding the models
 
@@ -27,4 +29,4 @@ KAYKIT=~/kaykit npm run models
 The script keeps only what the game uses:
 - All KayKit characters share one skeleton, so the animation clips are stored once (`anims.glb`) and renamed to short names (`idle`, `walk`, `run`, `chop`, ...). Each character file holds only its mesh.
 - Parts that share a material are merged, so a character costs 1 draw call (skeletons: 2, body and glowing eyes).
-- About 2.1 MB in total.
+- About 2.3 MB in total (crouch-walk, taunt, block and sit clips were added for the Warden and the hero).

@@ -4,6 +4,8 @@ import type { Player } from '../entities/Player';
 
 export type CameraMode = 'fpp' | 'tpp';
 
+/** Below this width/height the field of view widens (portrait tablets). */
+const MIN_ASPECT = 1.5;
 const TPP = { right: 0.6, height: 1.8, back: 2.6, fov: 70, pad: 0.25 };
 
 /**
@@ -56,7 +58,7 @@ export class CameraRig {
     const bobX = this.headBob ? Math.cos(p.bob) * 0.025 * moving : 0;
     const sin = Math.sin(p.yaw);
     const cos = Math.cos(p.yaw);
-    this.fppPos.set(p.x + cos * bobX, EYE_HEIGHT + bobY, p.z - sin * bobX);
+    this.fppPos.set(p.x + cos * bobX, EYE_HEIGHT - p.eyeDrop + bobY, p.z - sin * bobX);
 
     // third person: pivot above the player, arm pointing back along the view direction
     const cp = Math.cos(p.pitch);
@@ -65,7 +67,7 @@ export class CameraRig {
     const pz = p.z;
     const desiredX = px - this.dir.x * TPP.back + cos * TPP.right * this.shoulder;
     const desiredZ = pz - this.dir.z * TPP.back - sin * TPP.right * this.shoulder;
-    const desiredY = TPP.height - this.dir.y * TPP.back + 0.1;
+    const desiredY = TPP.height - p.eyeDrop * 0.6 - this.dir.y * TPP.back + 0.1;
     const hx = desiredX - px;
     const hz = desiredZ - pz;
     const hl = Math.hypot(hx, hz);
@@ -85,7 +87,14 @@ export class CameraRig {
 
     this.camera.position.lerpVectors(this.fppPos, this.tppPos, t);
     this.camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ');
-    const fov = this.fppFov + (TPP.fov - this.fppFov) * t;
+    let fov = this.fppFov + (TPP.fov - this.fppFov) * t;
+    // narrow screens (a tablet held upright, a square foldable): keep the side-to-side view of a
+    // 3:2 screen instead of zooming in, by widening the vertical angle (capped at 100°)
+    const aspect = this.camera.aspect;
+    if (aspect < MIN_ASPECT) {
+      const half = Math.atan((Math.tan((fov * Math.PI) / 360) * MIN_ASPECT) / aspect);
+      fov = Math.min(100, (half * 360) / Math.PI);
+    }
     if (Math.abs(this.camera.fov - fov) > 0.01) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();

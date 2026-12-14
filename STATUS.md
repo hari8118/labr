@@ -1,7 +1,18 @@
 # Build status vs. the plan
 
-Checked against [GAME_DESIGN.md](GAME_DESIGN.md) (the agreed plan) on 13 Dec 2026.
+Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.1 (the agreed plan plus the play-test changes) on 14 Dec 2026.
 ✅ done as planned · 🔶 done differently · ❌ not built yet · 📱 needs a test on the phone
+
+## Play-test requests (14 Dec)
+| Request | Status |
+|---|---|
+| See only a short way without a light, much farther with the Fire Stick | ✅ the dark beyond your light is solid black: no light 3.5–4 m, torch 9 m, Fire Stick **14 m**, Night Goggles 18 m (§9.4) |
+| Torch and Night Goggles as spawn items | ✅ both are guaranteed on every floor (torch 6+ steps from the start, goggles 8+) and also in the random table |
+| Walls too yellow: make them mountain-stone grey | ✅ new grey granite texture (uneven blocks, cracks, lichen) and warm-white instead of orange light |
+| Monsters bigger than the player | ✅ Crawler ×1.32, Stalker ×1.42, Bone Knight ×1.75, Warden ×2.5 (the hero is ×1), with longer reach |
+| Dungeon traps | ✅ spike plates, dart walls, falling rocks, fire vents (Floor 2+); re-set at every Shift, hurt monsters too, spotted traps on the minimap (§4.5) |
+| Runs on any Android phone or tablet, scales automatically | ✅ one UI scale from the screen size, safe areas, bigger menus on tablets, upright play on tablets (§20.9). Checked at 7 sizes from 568×320 to 1280×800 and 800×1280 |
+| All single-player features | ✅ for Phases 1–5 except the rows marked ❌ below |
 
 ## Phase 0: Setup & spikes
 | Item | Status |
@@ -9,86 +20,82 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) (the agreed plan) on 13 Dec 202
 | Monorepo (`shared` rules + `client` game), TypeScript, Vite, Vitest | ✅ |
 | CI workflow (type-check, tests, build) and APK workflow (`dev-latest` release) | ✅ written, ❌ never run: the GitHub repository does not exist yet |
 | Code on GitHub | ❌ waiting for an empty `labyrinth-dungeon` repository |
-| Web test link | 🔶 a private Claude artifact link instead of GitHub Pages (Pages needs a public repo or a paid plan) |
+| Web test link | 🔶 a private Claude artifact link instead of GitHub Pages |
 | Performance spike: 29×29 maze at 30+ fps on the M21 | 📱 the "Stress test" maze size in Settings exists, no phone result yet |
-| Voice spike: microphone + WebRTC inside the app, between 2 phones | 📱 the one-phone Voice test exists in Settings; the 2-phone test needs the co-op server (Phase 7) |
+| Voice spike | 📱 the one-phone Voice test is in Settings; the 2-phone test needs the co-op server (Phase 7) |
 
 ## Phase 1: Walk the maze
 | Item | Status |
 |---|---|
-| Maze generation, chunked instanced walls, procedural stone | ✅ |
+| Maze generation, chunked instanced walls, procedural stone | ✅ grey mountain stone |
 | Torch light, fixed light pool, light mask (no light through walls) | ✅ |
-| Joystick + look controls, keyboard, grid collision | ✅ |
+| Joystick + look controls, keyboard, grid collision | ✅ joystick size scales with the screen |
 | FPP ⇄ TPP with shoulder swap | ✅ |
-| Quality presets, auto-detect, FPS overlay | 🔶 auto-detect guesses from the GPU name, then lowers resolution and quality if frames are slow; there is no 3-second benchmark |
+| Quality presets, auto-detect, FPS overlay | 🔶 auto-detect guesses from the GPU name, then lowers resolution and quality if frames are slow; no 3-second benchmark |
 
 ## Phase 2: The Shift
 | Item | Status |
 |---|---|
-| 5:00 timer (3:00 the first time), rumble at 60 s, bell at 30 s, countdown at 10 s | ✅ |
+| 5:00 timer (3:00 the first time), rumble at 60 s, bell at 30 s, countdown at 10 s | ✅ (timer scaled by difficulty) |
 | Re-layout keeping locked walls; sinking and rising walls; crush pillars | ✅ |
-| Damage off a sigil: 60% of max health; monsters crushed by type | ✅ |
-| Sparse sigils (about 1 per 65 cells) with a guarantee: one within 16–18 steps | ✅ |
-| 10,000-seed tests | ✅ `npm run test:long`. The first run found that about 1 Shift in 1,000 left the walls unchanged; fixed (route repair, §5.3) and covered by a test |
-| Cracked sigils on Floor 3+ (20% go dark at T − 10 s) | ❌ |
+| Damage off a sigil by difficulty: 30% / 60% / downed / death | ✅ |
+| Sparse sigils with a guarantee: one within 16–18 steps | ✅ |
+| 10,000-seed tests | ✅ `npm run test:long` |
+| Cracked sigils on Floor 3+ (20% flicker, then go dark at T − 10 s) | ✅ |
 
 ## Phase 3: Items & combat
 | Item | Status |
 |---|---|
-| 1 weapon hand + 3 backpack slots; pick up, drop (hold), swap weapons | ✅ |
-| Spawns and loot: torch fuel, bat, sword, fire stick, grenade, medkit, herbs | ✅ |
-| Melee with reach, arc and aim assist; **heavy attack: hold 0.6 s** (×1.8 damage, ×2 stamina) | ✅ |
-| **Throw button**: hold to aim with an arc and blast ring, release to throw, 10° aim assist | ✅ |
-| Grenade: 80→20 damage over 3.5 m, breaks the nearest interior wall within 1 m | ✅ |
-| Fire Stick: 5 m light in the hand, burn on hit, **throw once** for a 5 s fire pool | ✅ |
-| Torch burns 180 s, dims in the last minute, then only embers | ✅ |
-| Durability shown as 5 pips | ✅ |
-| Weight slows stamina regeneration (bat −10%, sword −20%) | ✅ |
-| Heals over time: Medkit 60 over 2 s, Herbs 20 over 5 s | ✅ |
-| 30% of untouched items move at each Shift; new items appear | ✅ |
-| Chalk, Compass, Map Scroll, Flare, Satchel, Flint, Phoenix Feather, Lore Stones | ❌ |
-| Body slot and armor bar (Leather Vest), off-hand shield | ❌ |
-| Item tiers | ❌ |
+| 1 weapon hand + 3 backpack slots (5 with a Satchel); pick up, drop (hold), swap | ✅ |
+| Bat, sword, fire stick, grenade, medkit, herbs, torch | ✅ |
+| Heavy attack (hold 0.6 s), Throw button with arc | ✅ |
+| Fire Stick light | 🔶 **14 m** instead of 5 m (play-test request) |
+| Chalk, Compass, Map Scroll, Flare, Satchel, Flint, Phoenix Feather, Lore Stones | ✅ |
+| Night Goggles (new): 18 m green vision for 90 s, the torch is put away | ✅ |
+| Leather Vest (armor bar), Wooden Shield (blocks 70% from the front, no torch while raised) | ✅ |
+| Item tiers with coloured glints (Common 60 / Uncommon 30 / Rare 10, 7 on Hard) | ✅ |
+| Stone chests in dead ends (2 s to open, noisy, 2 Uncommon+ items) | ✅ (the plan's Cache Nooks) |
+| Lantern, Candle, Glow Stick, Holy Oil, Bone Charm, Water Flask, Shield Generator | ❌ |
+| Lighting dark wall sconces with fire | ❌ all sconces start lit |
 
 ## Phase 4: Monsters
 | Item | Status |
 |---|---|
-| Perception (110° sight cone, hearing measured along paths), flow-field chase | ✅ |
-| Spawning out of sight, Bone Knights rising from the walls at each Shift | ✅ |
-| Crushed by the Shift, hit feedback (stagger, knockback, hit-stop, particles) | ✅ |
-| Elite vault guard with guaranteed loot | ✅ |
-| Monsters converge on players waiting on sigils during the warning | ✅ |
-| Far monsters think once a second; far, unseen ones are recycled after 30 s | ✅ |
-| Roster | 🔶 skeletons (Crawler, Stalker, Bone Knight) instead of the plan's Crawler, Cave Spider, Shade and Stone Golem. The free 3D pack has skeletons; the others need new models |
-| Flee and Return states | ❌ |
+| Perception, flow-field chase, spawning out of sight, Bone Knights rising at each Shift | ✅ |
+| Monsters bigger than the player | ✅ |
+| Flee (Grave Stalkers fear fire) and Return (guards go back to their post) | ✅ |
+| Traps hurt monsters too | ✅ |
+| Roster | 🔶 skeletons (Crawler, Stalker, Bone Knight) instead of Crawler, Cave Spider, Shade and Stone Golem: the free 3D pack has skeletons |
+| Sound-direction arcs on the screen | ❌ only the red hit-direction arc |
 
 ## Phase 5: Floor loop (solo) — the MVP
 | Item | Status |
 |---|---|
-| 3 Rune Stones in vaults → altar → stairway after the next Shift → next floor | ✅ |
-| Placing the 3rd rune cuts the timer to 40 s; a missed exit reopens elsewhere | ✅ |
-| **Second Wind**: once per floor, downed 10 s, get up with a Medkit or Herbs | ✅ |
-| Retry a floor with a new layout and your inventory from when you entered | ✅ |
-| Full heal between floors | ✅ |
-| Pause: ⚙ button, the Android Back button, or leaving the app; **Leave** ends the run | ✅ |
-| Tutorial help | 🔶 the first Shift comes at 3:00 and an arrow points to the nearest sigil during the first warning; no other tips |
-| Rest Chamber, Swap Shrine | ❌ |
-| Main menu, How to Play page | 🔶 a title screen with short instructions |
-| Saves and Continue (closing the app loses the run) | ❌ |
-| Difficulty levels | ❌ Normal only |
-| The Warden (boss, stun-only) | ❌ |
-| Crouch | ❌ |
+| Runes → altar → stairway after the next Shift → next floor | ✅ |
+| Second Wind, retries with the inventory you entered with | ✅ |
+| **Main menu**: Continue, New run, How to play, Records, Settings | ✅ |
+| **Difficulty**: Easy, Normal, Hard (3 retries), Hardcore (one life) | ✅ |
+| **Starting kits** unlocked by depth: Wanderer, Brawler, Medic, Scout, Demolisher, Pyro | 🔶 the Medic gets Medkit + Herbs and the Scout gets Night Goggles (candles and glow sticks are not in the game) |
+| **Saves and Continue** (saved at the start of each floor) | ✅ |
+| **Rest Chamber** between floors (heal by difficulty) and **Swap Shrine** (2 items → 1 of a higher tier, once per rest) | ✅ |
+| Records and Lore Stones list | ✅ |
+| Victory after Floor 6, then **Endless** | ✅ |
+| **The Warden**: Floors 3–5 from the 2nd Shift, hunts by sound, roars and charges, stunned for 15 s at 0 HP; killable guard of the Floor 6 exit | ✅ |
+| Warden moves through walls during a Shift, puts out sconces | ❌ |
+| **Crouch** (⬇ button): quiet, harder to see, slow | ✅ |
+| Tutorial tips (one-time hints for traps, chests, runes, goggles, the Warden…) | ✅ |
+| Pause: ⚙, Android Back, leaving the app | ✅ |
 
-**MVP verdict:** the core loop of Phases 1–5 is playable. The MVP is **not complete** until the ❌ rows of Phase 5 are built.
+**MVP verdict:** the solo game of Phases 1–5 is complete apart from the ❌ rows above, which are extras rather than the core loop.
 
 ## Phases 6–14
 Not started, as planned: Worlds 2–6, co-op server, voice and chat, Nightmare mode, polish, Play Store release.
 
 ## Architecture differences
 - §19.2: the game rules and numbers live in `shared`, but the game loop (monsters, items, combat) still runs in the client. It moves to `shared` before co-op (Phase 7) so the server can run it.
-- §19.3: the game updates once per frame with time steps capped, not on a fixed 30 Hz tick. Throws already use fixed steps.
+- §19.3: the game updates once per frame with capped time steps, not on a fixed 30 Hz tick. Throws use fixed steps.
 - No ESLint or Prettier yet.
 
 ## Waiting on you
 1. Create an **empty** repository named `labyrinth-dungeon` on GitHub. Then the code is uploaded and GitHub builds the APK.
-2. After installing, send: the FPS number and preset at the top left, whether a sigil is reachable in time, and how hard the skeletons feel.
+2. After installing, send: the FPS number and preset at the top left, whether a sigil is reachable in time, how hard the skeletons and traps feel.

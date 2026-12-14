@@ -11,6 +11,12 @@ export class Minimap {
   alert = false;
   /** Open exit stairway cell, or -1. */
   exitCell = -1;
+  /** Map Scroll markers (runes, chests), shown on explored cells. */
+  markers: { cell: number; color: string }[] = [];
+  /** Traps the player has spotted. */
+  traps: number[] = [];
+  /** Cells with a burning flare: shown even where the map is unexplored. */
+  flares: number[] = [];
   private time = 0;
 
   constructor(
@@ -26,8 +32,16 @@ export class Minimap {
   /** A Shift scrambles the map: forget what was explored (§5.2). */
   wipe(): void {
     this.explored.fill(0);
+    this.markers = [];
     this.lastCell = -1;
     this.timer = 0;
+  }
+
+  /** Map Scroll (§9.6): reveal every cell within `r` cells. */
+  reveal(cx: number, cy: number, r: number): void {
+    const m = this.floor.maze;
+    for (let y = Math.max(0, cy - r); y <= Math.min(m.h - 1, cy + r); y++)
+      for (let x = Math.max(0, cx - r); x <= Math.min(m.w - 1, cx + r); x++) if (Math.hypot(x - cx, y - cy) <= r) this.explored[y * m.w + x] = 1;
   }
 
   /** Force a redraw on the next update (walls changed). */
@@ -59,15 +73,15 @@ export class Minimap {
     if (canvas.width !== size) canvas.width = canvas.height = size;
     const s = size / Math.max(m.w, m.h);
     ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = 'rgba(8,6,5,0.72)';
+    ctx.fillStyle = 'rgba(6,7,8,0.72)';
     ctx.fillRect(0, 0, size, size);
     ctx.lineWidth = Math.max(1, s * 0.16);
-    ctx.strokeStyle = '#b9a58a';
+    ctx.strokeStyle = '#a9adb4';
     for (let y = 0; y < m.h; y++) {
       for (let x = 0; x < m.w; x++) {
         const i = y * m.w + x;
         if (!this.explored[i]) continue;
-        ctx.fillStyle = '#3a312a';
+        ctx.fillStyle = '#33363b';
         ctx.fillRect(x * s, y * s, s, s);
         if (m.flags[i] & FLAG_SIGIL) {
           ctx.fillStyle = '#5b86ff';
@@ -103,6 +117,36 @@ export class Minimap {
         ctx.arc((x + 0.5) * s, (y + 0.5) * s, s * 0.42, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+    for (const c of this.flares) {
+      ctx.fillStyle = `rgba(255,74,58,${0.6 + 0.4 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(((c % m.w) + 0.5) * s, (((c / m.w) | 0) + 0.5) * s, s * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const mk of this.markers) {
+      if (!this.explored[mk.cell]) continue;
+      const x = mk.cell % m.w;
+      const y = (mk.cell / m.w) | 0;
+      ctx.fillStyle = mk.color;
+      ctx.beginPath();
+      ctx.moveTo((x + 0.5) * s, (y + 0.15) * s);
+      ctx.lineTo((x + 0.85) * s, (y + 0.5) * s);
+      ctx.lineTo((x + 0.5) * s, (y + 0.85) * s);
+      ctx.lineTo((x + 0.15) * s, (y + 0.5) * s);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#ff5a3a';
+    ctx.lineWidth = Math.max(1, s * 0.12);
+    for (const c of this.traps) {
+      const x = c % m.w;
+      const y = (c / m.w) | 0;
+      ctx.beginPath();
+      ctx.moveTo((x + 0.3) * s, (y + 0.3) * s);
+      ctx.lineTo((x + 0.7) * s, (y + 0.7) * s);
+      ctx.moveTo((x + 0.7) * s, (y + 0.3) * s);
+      ctx.lineTo((x + 0.3) * s, (y + 0.7) * s);
+      ctx.stroke();
     }
     if (this.exitCell >= 0) {
       const x = this.exitCell % m.w;

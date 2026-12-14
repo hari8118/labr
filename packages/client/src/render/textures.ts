@@ -86,57 +86,119 @@ function toTexture(c: HTMLCanvasElement, color: boolean, anisotropy: number): TH
   return t;
 }
 
-/** Stone blocks in staggered rows with mortar, moss specks and grime. */
+/** Rounded rectangle path (plain rectangle on old WebViews without roundRect). */
+function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+}
+
+/**
+ * Mountain rock (grey granite): rough, uneven blocks with dark joints, cracks, mineral flecks
+ * and a little lichen. Grey on purpose: warm torchlight tints it, so the base stays neutral.
+ */
 function stoneBlocks(
   size: number,
   rng: Rng,
-  opts: { rows: number; base: [number, number, number]; spread: number; moss: number; irregular: boolean },
+  opts: { rows: number; base: [number, number, number]; spread: number; moss: number; irregular: boolean; cracks: number },
 ): { color: HTMLCanvasElement; height: HTMLCanvasElement } {
   const [color, ctx] = canvas(size);
   const [height, hctx] = canvas(size);
-  const mortar = Math.max(2, Math.round(size / 96));
-  ctx.fillStyle = '#16120f';
+  const mortar = Math.max(2, Math.round(size / 110));
+  ctx.fillStyle = '#121314';
   ctx.fillRect(0, 0, size, size);
   hctx.fillStyle = '#000';
   hctx.fillRect(0, 0, size, size);
 
-  const rowH = size / opts.rows;
+  // rows of uneven height, so it reads as split rock rather than bricks
+  const heights: number[] = [];
+  for (let r = 0; r < opts.rows; r++) heights.push(opts.irregular ? 0.7 + rng.next() * 0.6 : 0.85 + rng.next() * 0.3);
+  const hTotal = heights.reduce((a, b) => a + b, 0);
+  let y = 0;
   for (let r = 0; r < opts.rows; r++) {
-    const cols = opts.irregular ? 2 + rng.int(2) : 2;
-    const offset = (r % 2) * 0.5 + (opts.irregular ? rng.next() * 0.3 : 0);
+    const rowH = (heights[r] / hTotal) * size;
+    const cols = 2 + rng.int(opts.irregular ? 3 : 2);
+    const offset = rng.next();
     const widths: number[] = [];
-    for (let c = 0; c < cols; c++) widths.push(0.7 + rng.next() * 0.6);
+    for (let c = 0; c < cols; c++) widths.push(0.6 + rng.next() * 0.9);
     const total = widths.reduce((a, b) => a + b, 0);
     let x = offset * (size / cols);
     for (let c = 0; c < cols; c++) {
       const w = (widths[c] / total) * size;
-      const y = r * rowH;
       const tint = 1 + (rng.next() - 0.5) * opts.spread;
-      const [br, bg, bb] = opts.base.map((v) => Math.min(255, Math.max(0, v * tint)));
-      const lift = 150 + rng.int(80);
-      // draw wrapped horizontally so the texture tiles
-      for (const wrap of [-size, 0, size]) {
-        ctx.fillStyle = `rgb(${br | 0},${bg | 0},${bb | 0})`;
-        ctx.fillRect(x + wrap + mortar, y + mortar, w - mortar * 2, rowH - mortar * 2);
-        hctx.fillStyle = `rgb(${lift},${lift},${lift})`;
-        hctx.fillRect(x + wrap + mortar, y + mortar, w - mortar * 2, rowH - mortar * 2);
-        // bevel: darker lower-right edge
-        ctx.fillStyle = 'rgba(0,0,0,0.25)';
-        ctx.fillRect(x + wrap + mortar, y + rowH - mortar * 3, w - mortar * 2, mortar * 2);
-        ctx.fillRect(x + wrap + w - mortar * 3, y + mortar, mortar * 2, rowH - mortar * 2);
+      // a slight cool or warm cast per stone, like real granite
+      const cast = (rng.next() - 0.5) * 10;
+      const [br, bg, bb] = [opts.base[0] * tint + cast * 0.3, opts.base[1] * tint, opts.base[2] * tint - cast * 0.2].map((v) =>
+        Math.min(255, Math.max(0, v)),
+      );
+      const lift = 140 + rng.int(90);
+      // rounded corners: each stone is an inset rounded rectangle, drawn wrapped so the texture tiles
+      const rad = Math.min(w, rowH) * (0.12 + rng.next() * 0.12);
+      const jitter = () => (rng.next() - 0.5) * mortar * 1.6;
+      const sx = x + mortar + jitter();
+      const sy = y + mortar + jitter();
+      const sw = w - mortar * 2 + jitter();
+      const sh = rowH - mortar * 2 + jitter();
+      for (const wx of [-size, 0, size]) {
+        for (const wy of [-size, 0, size]) {
+          ctx.fillStyle = `rgb(${br | 0},${bg | 0},${bb | 0})`;
+          rrect(ctx, sx + wx, sy + wy, sw, sh, rad);
+          ctx.fill();
+          hctx.fillStyle = `rgb(${lift},${lift},${lift})`;
+          rrect(hctx, sx + wx, sy + wy, sw, sh, rad);
+          hctx.fill();
+          // shading: lit top edge, shadowed lower edge
+          const g = ctx.createLinearGradient(0, sy + wy, 0, sy + wy + sh);
+          g.addColorStop(0, 'rgba(255,255,255,0.07)');
+          g.addColorStop(0.5, 'rgba(0,0,0,0)');
+          g.addColorStop(1, 'rgba(0,0,0,0.3)');
+          ctx.fillStyle = g;
+          rrect(ctx, sx + wx, sy + wy, sw, sh, rad);
+          ctx.fill();
+        }
       }
       x += w;
     }
+    y += rowH;
   }
-  overlayNoise(ctx, size, rng, 0.32, [8, 32, 96]);
-  overlayNoise(hctx, size, rng, 0.45, [16, 64]);
+  overlayNoise(ctx, size, rng, 0.38, [6, 24, 80, 200]);
+  overlayNoise(hctx, size, rng, 0.5, [12, 48, 160]);
 
-  // moss and grime specks
+  // cracks: thin dark wandering lines (and grooves in the height map)
+  for (let i = 0; i < opts.cracks; i++) {
+    let px = rng.next() * size;
+    let py = rng.next() * size;
+    let a = rng.next() * Math.PI * 2;
+    const steps = 6 + rng.int(10);
+    ctx.strokeStyle = 'rgba(12,12,13,0.65)';
+    hctx.strokeStyle = 'rgba(0,0,0,0.8)';
+    ctx.lineWidth = hctx.lineWidth = Math.max(1, size / 512);
+    ctx.beginPath();
+    hctx.beginPath();
+    ctx.moveTo(px, py);
+    hctx.moveTo(px, py);
+    for (let k = 0; k < steps; k++) {
+      a += (rng.next() - 0.5) * 1.2;
+      px += Math.cos(a) * size * 0.02;
+      py += Math.sin(a) * size * 0.02;
+      ctx.lineTo(px, py);
+      hctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    hctx.stroke();
+  }
+
+  // mineral flecks (light quartz, dark mica) and a little grey-green lichen
+  for (let i = 0; i < size * 1.4; i++) {
+    const v = rng.next() < 0.5 ? 200 : 30;
+    ctx.fillStyle = `rgba(${v},${v},${v + 4},${0.12 + rng.next() * 0.15})`;
+    ctx.fillRect(rng.next() * size, rng.next() * size, 1 + rng.int(2), 1 + rng.int(2));
+  }
   for (let i = 0; i < size * opts.moss; i++) {
     const px = rng.next() * size;
     const py = rng.next() * size;
-    const r = rng.next() * size * 0.012 + 1;
-    ctx.fillStyle = rng.next() < 0.5 ? 'rgba(52,70,30,0.35)' : 'rgba(10,8,6,0.35)';
+    const r = rng.next() * size * 0.01 + 1;
+    ctx.fillStyle = rng.next() < 0.5 ? 'rgba(78,92,70,0.3)' : 'rgba(8,8,9,0.35)';
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
@@ -208,9 +270,10 @@ function glowTexture(): THREE.Texture {
 
 export function createCatacombTextures(size: number, normalMaps: boolean, anisotropy: number): WorldTextures {
   const rng = new Rng(20261213);
-  const wall = stoneBlocks(size, rng, { rows: 6, base: [96, 86, 74], spread: 0.35, moss: 0.25, irregular: false });
-  const floor = stoneBlocks(size, rng, { rows: 3, base: [70, 64, 58], spread: 0.3, moss: 0.08, irregular: true });
-  const ceil = stoneBlocks(size, rng, { rows: 4, base: [44, 40, 36], spread: 0.3, moss: 0.05, irregular: true });
+  // grey mountain stone: neutral, so the warm torchlight does not turn it yellow
+  const wall = stoneBlocks(size, rng, { rows: 5, base: [104, 106, 109], spread: 0.32, moss: 0.12, irregular: true, cracks: 10 });
+  const floor = stoneBlocks(size, rng, { rows: 3, base: [76, 77, 79], spread: 0.28, moss: 0.04, irregular: true, cracks: 6 });
+  const ceil = stoneBlocks(size, rng, { rows: 4, base: [50, 51, 54], spread: 0.3, moss: 0.03, irregular: true, cracks: 4 });
   const surf = (s: { color: HTMLCanvasElement; height: HTMLCanvasElement }, strength: number): SurfaceTextures => ({
     map: toTexture(s.color, true, anisotropy),
     normalMap: normalMaps ? toTexture(normalFromHeight(s.height, strength), false, anisotropy) : undefined,

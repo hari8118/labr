@@ -1,8 +1,10 @@
-import { ITEMS, TORCH_BURN, WEAPONS, type ItemKind, type WeaponKind } from '@ld/shared';
+import { ITEM_CHARGE, ITEMS, PACK_SLOTS, TORCH_BURN, VEST, WEAPONS, type ItemKind, type WeaponKind } from '@ld/shared';
 
 export interface Slot {
   kind: ItemKind;
   count: number;
+  /** Goggle battery seconds or shield points (items with a charge). */
+  charge?: number;
 }
 
 export interface InventoryState {
@@ -10,46 +12,92 @@ export interface InventoryState {
   durability: number;
   pack: (Slot | null)[];
   torch: number;
+  armor: number;
+  satchel: boolean;
 }
 
-/** Main hand + torch + 3 backpack slots (§9.1). Rune Stones take a slot each. */
+/**
+ * Main hand + torch + 3 backpack slots (5 with a Satchel, §9.1). Rune Stones take a slot each.
+ * The off hand holds the torch, or a raised Wooden Shield instead (§9.5). Night Goggles are worn,
+ * and put the torch away while they are on.
+ */
 export class Inventory {
   weapon: WeaponKind = 'fists';
   durability = Infinity;
-  pack: (Slot | null)[] = [null, null, null];
+  pack: (Slot | null)[] = new Array(PACK_SLOTS.base).fill(null);
   /** Seconds of torch fuel left. */
   torch = TORCH_BURN;
+  /** Leather Vest points left (0 = no vest). */
+  armor = 0;
+  satchel = false;
+  /** Backpack slot of the raised shield, or -1 (torch in hand). */
+  shieldSlot = -1;
+  /** Backpack slot of the goggles being worn, or -1. */
+  gogglesSlot = -1;
 
   get runes(): number {
     return this.pack.reduce((n, s) => n + (s?.kind === 'rune' ? s.count : 0), 0);
   }
 
+  get shield(): Slot | null {
+    const s = this.shieldSlot >= 0 ? this.pack[this.shieldSlot] : null;
+    return s?.kind === 'shield' ? s : null;
+  }
+
+  get goggles(): Slot | null {
+    const s = this.gogglesSlot >= 0 ? this.pack[this.gogglesSlot] : null;
+    return s?.kind === 'goggles' ? s : null;
+  }
+
+  /** The torch is in your hand and burning (not put away for the shield or goggles). */
+  get torchLit(): boolean {
+    return this.torch > 0 && !this.shield && !this.goggles;
+  }
+
+  has(kind: ItemKind): boolean {
+    return this.pack.some((s) => s?.kind === kind);
+  }
+
+  find(kind: ItemKind): number {
+    return this.pack.findIndex((s) => s?.kind === kind);
+  }
+
   /** Can this item go into the backpack (a free slot or a stack with room)? */
   hasRoom(kind: ItemKind): boolean {
     const def = ITEMS[kind];
-    return this.pack.some((s) => !s || (s.kind === kind && s.count < def.stack));
+    return this.pack.some((s) => !s || (s.kind === kind && s.count + def.uses <= def.stack && ITEM_CHARGE[kind] === undefined));
   }
 
-  addToPack(kind: ItemKind, count = 1): boolean {
+  /** Add to the backpack. `count` = units (uses for chalk/compass/flint). */
+  addToPack(kind: ItemKind, count = ITEMS[kind].uses, charge?: number): boolean {
     const def = ITEMS[kind];
-    const stack = this.pack.find((s) => s && s.kind === kind && s.count < def.stack);
-    if (stack) {
-      stack.count = Math.min(def.stack, stack.count + count);
-      return true;
+    if (ITEM_CHARGE[kind] === undefined) {
+      const stack = this.pack.find((s) => s && s.kind === kind && s.count + count <= def.stack);
+      if (stack) {
+        stack.count += count;
+        return true;
+      }
     }
     const free = this.pack.indexOf(null);
     if (free < 0) return false;
-    this.pack[free] = { kind, count };
+    this.pack[free] = { kind, count: Math.min(def.stack, count), charge: ITEM_CHARGE[kind] !== undefined ? (charge ?? ITEM_CHARGE[kind]) : undefined };
     return true;
   }
 
-  /** Remove one item from a slot; returns its kind. */
+  /** Remove one unit from a slot; returns its kind. */
   takeOne(index: number): ItemKind | null {
     const s = this.pack[index];
     if (!s) return null;
     s.count--;
-    if (s.count <= 0) this.pack[index] = null;
+    if (s.count <= 0) this.clearSlot(index);
     return s.kind;
+  }
+
+  /** Empty a slot (dropped, used up or broken). */
+  clearSlot(index: number): void {
+    this.pack[index] = null;
+    if (index === this.shieldSlot) this.shieldSlot = -1;
+    if (index === this.gogglesSlot) this.gogglesSlot = -1;
   }
 
   /** Remove every Rune Stone (placed in the altar). Returns how many. */
@@ -58,10 +106,20 @@ export class Inventory {
     this.pack.forEach((s, i) => {
       if (s?.kind === 'rune') {
         n += s.count;
-        this.pack[i] = null;
+        this.clearSlot(i);
       }
     });
     return n;
+  }
+
+  /** The Satchel: +2 slots for the rest of the run. */
+  addSatchel(): void {
+    this.satchel = true;
+    while (this.pack.length < PACK_SLOTS.satchel) this.pack.push(null);
+  }
+
+  wearVest(): void {
+    this.armor = VEST.points;
   }
 
   /** Equip a weapon; returns the weapon that was in the hand (to drop), if any. */
@@ -91,17 +149,31 @@ export class Inventory {
   }
 
   save(): InventoryState {
-    return { weapon: this.weapon, durability: this.durability, pack: this.pack.map((s) => (s ? { ...s } : null)), torch: this.torch };
+    return {
+      weapon: this.weapon,
+      durability: this.durability,
+      pack: this.pack.map((s) => (s ? { ...s } : null)),
+      torch: this.torch,
+      armor: this.armor,
+      satchel: this.satchel,
+    };
   }
 
   load(s: InventoryState): void {
     this.weapon = s.weapon;
-    this.durability = s.durability;
-    this.pack = s.pack.map((x) => (x ? { ...x } : null));
+    this.durability = s.durability ?? Infinity;
+    this.satchel = !!s.satchel;
+    this.pack = new Array(this.satchel ? PACK_SLOTS.satchel : PACK_SLOTS.base).fill(null);
+    s.pack.forEach((x, i) => {
+      if (i < this.pack.length) this.pack[i] = x ? { ...x } : null;
+    });
     this.torch = s.torch;
+    this.armor = s.armor ?? 0;
+    this.shieldSlot = -1;
+    this.gogglesSlot = -1;
   }
 
   reset(): void {
-    this.load({ weapon: 'fists', durability: Infinity, pack: [null, null, null], torch: TORCH_BURN });
+    this.load({ weapon: 'fists', durability: Infinity, pack: [], torch: TORCH_BURN, armor: 0, satchel: false });
   }
 }

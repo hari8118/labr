@@ -27,6 +27,7 @@ export class ViewModel {
   private q1 = new THREE.Quaternion();
   private qa = new THREE.Quaternion();
   private flameLocal = new THREE.Vector3();
+  private shield: THREE.Object3D | null = null;
 
   constructor(
     private art: ItemArt,
@@ -38,13 +39,29 @@ export class ViewModel {
     this.torchHolder.position.set(-0.36, -0.74, -0.6);
     this.torchHolder.rotation.set(-0.45, -0.12, 0.16);
     this.weaponHolder.position.set(0.33, -0.56, -0.6);
-    this.light = new THREE.PointLight(0xffa060, 5, 4, 1);
+    this.light = new THREE.PointLight(0xffc896, 5, 4, 1);
     // a faint cool key from above-right so steel reads as steel under the orange torch
     const cool = new THREE.DirectionalLight(0x8ea0d0, 0.9);
     cool.position.set(1.2, 2, 0.4);
     cool.target.position.set(0, 0, -1);
     this.root.add(cool, cool.target); // turns with the camera, so the hands never change shade as you look around
-    this.scene.add(new THREE.AmbientLight(0x6a5040, 1.2), this.light);
+    this.scene.add(new THREE.AmbientLight(0x5c5c64, 1.2), this.light);
+  }
+
+  /** A raised Wooden Shield in the left hand instead of the torch (§9.5). */
+  setShield(on: boolean): void {
+    if (on === !!this.shield) return;
+    if (on) {
+      this.shield = this.art.mesh('shield', true);
+      // upright, facing forward, covering the lower left of the view
+      this.shield.rotation.set(Math.PI / 2 - 0.15, 0, 0.25);
+      this.shield.position.set(-0.38, -0.42, -0.62);
+      this.root.add(this.shield);
+    } else if (this.shield) {
+      this.art.release(this.shield);
+      this.shield.removeFromParent();
+      this.shield = null;
+    }
   }
 
   setWeapon(kind: WeaponKind): void {

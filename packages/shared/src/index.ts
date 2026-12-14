@@ -7,3 +7,4 @@ export * from './collision';
 export * from './content';
 export * from './spawn';
 export * from './combat';
+export * from './traps';

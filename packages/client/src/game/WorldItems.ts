@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CELL, type ItemKind, type Maze } from '@ld/shared';
+import { CELL, ITEMS, type ItemKind, type Maze } from '@ld/shared';
 import type { ItemArt } from '../world/ItemArt';
 
 export interface WorldItem {
@@ -9,6 +9,8 @@ export interface WorldItem {
   z: number;
   count: number;
   durability?: number;
+  /** Goggle battery or shield points left. */
+  charge?: number;
   /** Dropped by the player: stays where it was put, even at a Shift. */
   touched: boolean;
   obj: THREE.Group;
@@ -16,7 +18,7 @@ export interface WorldItem {
   phase: number;
 }
 
-const LYING: ItemKind[] = ['bat', 'sword', 'firestick', 'torch'];
+const LYING: ItemKind[] = ['bat', 'sword', 'firestick', 'torch', 'flare'];
 
 /** Items lying in the labyrinth, with a faint glint so they can be spotted in the dark. */
 export class WorldItems {
@@ -26,7 +28,7 @@ export class WorldItems {
 
   constructor(private art: ItemArt) {}
 
-  add(kind: ItemKind, x: number, z: number, opts: { count?: number; durability?: number; touched?: boolean } = {}): WorldItem {
+  add(kind: ItemKind, x: number, z: number, opts: { count?: number; durability?: number; charge?: number; touched?: boolean } = {}): WorldItem {
     const obj = new THREE.Group();
     const mesh = this.art.mesh(kind);
     if (LYING.includes(kind)) {
@@ -38,7 +40,12 @@ export class WorldItems {
     }
     obj.add(mesh);
     const rune = kind === 'rune';
-    const glint = this.art.glow(rune ? 0x4f7dff : 0xffd9a0, rune ? 1.6 : 0.5);
+    // the glint shows the tier (§9.7): warm white common, green uncommon, violet rare
+    const tier = ITEMS[kind].tier;
+    const color = rune ? 0x4f7dff : kind === 'lore' ? 0x7aa0ff : tier === 'rare' ? 0xc070ff : tier === 'uncommon' ? 0x70ff90 : 0xffd9a0;
+    const glint = this.art.glow(color, rune ? 1.6 : tier === 'common' ? 0.5 : 0.7);
+    // runes shine through the darkness so they can be found; other glints fade with the light
+    glint.material.fog = !rune;
     glint.position.y = rune ? 0.75 : 0.3;
     obj.add(glint);
     obj.position.set(x, 0, z);
@@ -49,8 +56,9 @@ export class WorldItems {
       kind,
       x,
       z,
-      count: opts.count ?? 1,
+      count: opts.count ?? ITEMS[kind].uses,
       durability: opts.durability,
+      charge: opts.charge,
       touched: opts.touched ?? false,
       obj,
       glint,

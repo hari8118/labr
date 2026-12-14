@@ -1,5 +1,7 @@
 import {
   CELL,
+  CROUCH_EYE_DROP,
+  CROUCH_SPEED,
   PLAYER,
   PLAYER_RADIUS,
   resolveCircle,
@@ -46,6 +48,10 @@ export class Player {
   bob = 0;
   /** Stamina regeneration multiplier from what you carry (§8.1: medium −10%, heavy −20%). */
   regenFactor = 1;
+  /** Crouching (toggle): slow and quiet, no sprinting. */
+  crouching = false;
+  /** How far the eyes are lowered right now (eases in and out). */
+  eyeDrop = 0;
   onFootstep?: (sprinting: boolean) => void;
   private restTimer = 0;
   private lastStepSign = 1;
@@ -115,7 +121,8 @@ export class Player {
 
     // stamina: sprint drains 15/s, regenerates 20/s after 1 s of rest
     if (this.exhausted && this.stamina >= PLAYER.recoverAt) this.exhausted = false;
-    this.sprinting = input.sprint && moving && my > 0.2 && !this.exhausted && this.stamina > 0;
+    this.sprinting = input.sprint && !this.crouching && moving && my > 0.2 && !this.exhausted && this.stamina > 0;
+    this.eyeDrop += ((this.crouching ? CROUCH_EYE_DROP : 0) - this.eyeDrop) * Math.min(1, dt * 8);
     if (this.sprinting) {
       this.stamina = Math.max(0, this.stamina - SPRINT_DRAIN * dt);
       if (this.stamina === 0) this.exhausted = true;
@@ -129,7 +136,8 @@ export class Player {
       }
     }
 
-    const maxSpeed = (this.sprinting ? SPRINT_SPEED : WALK_SPEED) * (this.sprinting ? 1 : this.legs) * (this.backwards ? 0.7 : 1);
+    const base = this.sprinting ? SPRINT_SPEED : this.crouching ? CROUCH_SPEED : WALK_SPEED;
+    const maxSpeed = base * (this.sprinting ? 1 : this.legs) * (this.backwards ? 0.7 : 1);
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
     // forward = -Z rotated by yaw, right = +X rotated by yaw
