@@ -174,6 +174,8 @@ export class Monster {
   goal = -1;
   goalDist: Int32Array;
   lastSeen = -99;
+  /** Damage actually taken from the last player hit (after weaknesses), for the floating numbers. */
+  lastDmg = 0;
   cooldown = 0;
   hitDone = false;
   burn = 0;
@@ -396,6 +398,11 @@ export class Monsters {
     m.avatar.dispose();
   }
 
+  /** Has not noticed you: idle, wandering, guarding or only investigating a noise. */
+  unaware(m: Monster): boolean {
+    return m.state === 'idle' || m.state === 'wander' || m.state === 'guard' || m.state === 'investigate';
+  }
+
   /** Damage from the player. Returns true if it killed the monster. */
   damage(m: Monster, amount: number, type: DamageType, fromX: number, fromZ: number, knockback: number): boolean {
     if (!m.alive) return false;
@@ -403,6 +410,7 @@ export class Monsters {
     // the Rage Brute is open after a charge: out of breath, it takes 50% more (§11.5)
     if (m.state === 'tired') dmg *= 1.5;
     if (type === 'fire') m.sinceFire = 0;
+    m.lastDmg = dmg;
     m.hp -= dmg;
     if (m.kind === 'warden') return this.damageWarden(m, type);
     if (m.hp <= 0) {

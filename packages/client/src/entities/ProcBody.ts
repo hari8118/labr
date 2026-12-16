@@ -25,7 +25,7 @@ function part(geo: THREE.BufferGeometry, color: number): THREE.Mesh {
 }
 
 function glowEye(r: number, color: number): THREE.Mesh {
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), new THREE.MeshBasicMaterial({ color, fog: false }));
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(2.5), fog: false }));
   mesh.userData.ownMaterial = true;
   mesh.frustumCulled = false;
   return mesh;

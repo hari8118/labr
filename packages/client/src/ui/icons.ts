@@ -41,7 +41,10 @@ const PATHS: Record<string, string> = {
   settings: `<path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zm8.3 5.2-1.9-.3a6.8 6.8 0 0 1-.7 1.7l1.1 1.6-1.8 1.8-1.6-1.1c-.5.3-1.1.6-1.7.7l-.3 1.9h-2.6l-.3-1.9a6.8 6.8 0 0 1-1.7-.7l-1.6 1.1-1.8-1.8 1.1-1.6a6.8 6.8 0 0 1-.7-1.7l-1.9-.3v-2.6l1.9-.3c.1-.6.4-1.2.7-1.7L4.9 6.6l1.8-1.8 1.6 1.1c.5-.3 1.1-.6 1.7-.7l.3-1.9h2.6l.3 1.9c.6.1 1.2.4 1.7.7l1.6-1.1 1.8 1.8-1.1 1.6c.3.5.6 1.1.7 1.7l1.9.3z" fill="#d9c7a8"/>`,
   heart: `<path d="M12 20.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7.8a4.2 4.2 0 0 1 7.5 2.7c0 5.4-7.5 10-7.5 10z" fill="#e53935"/>`,
   skull: `<path d="M12 3C7.6 3 4.5 6 4.5 10c0 2.4 1 4 2.5 5v3h10v-3c1.5-1 2.5-2.6 2.5-5 0-4-3.1-7-7.5-7z" fill="url(#gS)"/><circle cx="9" cy="11" r="2" fill="#1b1410"/><circle cx="15" cy="11" r="2" fill="#1b1410"/><path d="M9.5 18v2.5M12 18v2.5M14.5 18v2.5" stroke="#6b6152" stroke-width="1.2"/>`,
-  star: `<path d="M12 2.8l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.1l6.1-.7z" fill="#ffd36b" stroke="#a87a1a" stroke-width=".8"/>`,
+  dash: `<path d="M13.5 5.5 20 12l-6.5 6.5" stroke="#e8e2d4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 5.5 14.5 12 8 18.5" stroke="#9fd0ff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".8"/><path d="M2.5 9h4M1.5 12h5M2.5 15h4" stroke="#9fd0ff" stroke-width="1.4" stroke-linecap="round" opacity=".7"/>`,
+  eye: `<path d="M2 12c2.6-4.4 6-6.6 10-6.6s7.4 2.2 10 6.6c-2.6 4.4-6 6.6-10 6.6S4.6 16.4 2 12z" fill="#1b2a1b" stroke="#7dff9a" stroke-width="1.4"/><circle cx="12" cy="12" r="3.8" fill="#55ff7a"/><circle cx="12" cy="12" r="1.7" fill="#0b120b"/><circle cx="13.3" cy="10.7" r=".8" fill="#e9ffe9"/>`,
+  stoneskin: `<path d="M12 2.5 20 6v6.2c0 4.6-3.4 8-8 9.3-4.6-1.3-8-4.7-8-9.3V6z" fill="#8d939a" stroke="#d9e4f0" stroke-width="1.2"/><path d="M8 7.5l3 3-2 4 3 3M15.5 7l-1.5 4 3 2.5" stroke="#4e555c" stroke-width="1.2" fill="none" stroke-linecap="round"/><path d="M12 2.5 20 6v6.2" stroke="#9fd0ff" stroke-width="1" fill="none" opacity=".9"/>`,
+    star: `<path d="M12 2.8l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.1l6.1-.7z" fill="#ffd36b" stroke="#a87a1a" stroke-width=".8"/>`,
 };
 
 export type IconName = keyof typeof PATHS;

@@ -30,3 +30,11 @@ The script keeps only what the game uses:
 - All KayKit characters share one skeleton, so the animation clips are stored once (`anims.glb`) and renamed to short names (`idle`, `walk`, `run`, `chop`, ...). Each character file holds only its mesh.
 - Parts that share a material are merged, so a character costs 1 draw call (skeletons: 2, body and glowing eyes).
 - About 2.3 MB in total (crouch-walk, taunt, block and sit clips were added for the Warden and the hero).
+
+## Code libraries in the game
+| Library | Used for | License |
+|---|---|---|
+| three.js | 3D rendering | MIT |
+| postprocessing (pmndrs) | bloom and the combined grade pass | Zlib |
+| GSAP | menu, banner, bar and damage-number animation | GSAP Standard "No Charge" license (free, including commercial games) |
+| Capacitor | Android app shell | MIT |

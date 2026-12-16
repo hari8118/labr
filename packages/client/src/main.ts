@@ -10,7 +10,8 @@ import { deviceInfo, guessPreset } from './render/presets';
 import { saveSettings, settings, type PresetName } from './settings';
 import { DIFFICULTY, ITEMS, KITS, LORE, type Difficulty, type KitName } from '@ld/shared';
 import type { RunStats } from './game/Meta';
-import { PERKS } from '@ld/shared';
+import { MAX_RANK, rankLevel, raiseBlock, SKILL_ORDER, SKILLS, xpToNext, type SkillId } from '@ld/shared';
+import { animateOverlay, bump, gsap, toastIn } from './ui/anim';
 import { icon } from './ui/icons';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -68,13 +69,11 @@ function boot(): void {
   const pickPreset = (): PresetName =>
     settings.quality === 'auto' ? (settings.autoQuality ?? guessPreset(info)) : settings.quality;
 
-  let toastTimer = 0;
   const toast = (msg: string) => {
     const t = $('toast');
     t.textContent = msg;
     t.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => t.classList.remove('show'), 2600);
+    toastIn(t, 2.4);
   };
 
   const input = new Input($('touch'), $('joy-base'), $('joy-knob'));
@@ -88,7 +87,7 @@ function boot(): void {
     input.setScale(u);
   };
   applyScale();
-  document.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon!)));
+  document.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon!)));
   window.addEventListener('resize', applyScale);
   screen.orientation?.addEventListener?.('change', applyScale);
   const cameraButton = $('btn-camera');
@@ -135,8 +134,12 @@ function boot(): void {
     });
 
   const panels = ['newrun', 'how', 'records', 'rest', 'victory', 'dead'];
-  const show = (id: string, on = true) => $(id).classList.toggle('hidden', !on);
-  const isOpen = (id: string) => !$(id).classList.contains('hidden');
+  const show = (id: string, on = true) => {
+    const el = $(id);
+    if (el.classList.contains('overlay')) animateOverlay(el, on);
+    else el.classList.toggle('hidden', !on);
+  };
+  const isOpen = (id: string) => !$(id).classList.contains('hidden') && !$(id).dataset.closing;
 
   /** Main menu: Continue appears when a run is saved. */
   const refreshMenu = () => {
@@ -310,27 +313,91 @@ function boot(): void {
     if (!box.children.length) box.innerHTML = '<p class="small">Your backpack is empty.</p>';
     ($('shrine-offer') as HTMLButtonElement).disabled = shrineUsed || shrinePick.length !== 2;
   };
-  const buildPerks = () => {
+  // ----- Hero skills (v0.4) -----
+  let heroFrom: 'game' | 'rest' = 'game';
+  let heroBefore: typeof game.state = 'play';
+  const buildHero = (flash?: SkillId) => {
     const h = game.hero;
-    const offer = game.perkOffer();
-    $('perk-box').classList.toggle('hidden', !offer.length);
-    $('perk-title').textContent = `Level ${h.level} · choose a perk${h.points > 1 ? ` (${h.points} points)` : ''}`;
-    const box = $('perk-list');
+    $('hero-level').textContent = `Level ${h.level}`;
+    ($('hero-xp-fill') as HTMLElement).style.transform = `scaleX(${Math.min(1, h.xp / xpToNext(h.level)).toFixed(3)})`;
+    $('hero-points').innerHTML = h.points
+      ? `<b>${h.points}</b> skill point${h.points > 1 ? 's' : ''} to spend`
+      : `Next point in ${xpToNext(h.level) - Math.floor(h.xp)} XP`;
+    $('hero-points').classList.toggle('has', h.points > 0);
+    const box = $('skill-list');
     box.innerHTML = '';
-    for (const id of offer) {
-      const p = PERKS[id];
-      const rank = h.perks[id] ?? 0;
-      const b = document.createElement('button');
-      b.innerHTML = `${icon(p.icon)} <b>${p.name}</b>${rank ? ` <span class="small">(rank ${rank + 1}/${p.max})</span>` : ''}<small>${p.text}</small>`;
-      b.onclick = () => {
-        if (game.takePerk(id)) {
-          $('shrine-result').textContent = `${p.name}: ${p.text}.`;
-          buildPerks();
-        }
+    for (const id of SKILL_ORDER) {
+      const d = SKILLS[id];
+      const r = h.skills[id] ?? 0;
+      const block = raiseBlock(h, id);
+      const card = document.createElement('div');
+      card.className = `skill${r ? ' learned' : ''}${r >= MAX_RANK ? ' max' : ''}`;
+      const pips = Array.from({ length: MAX_RANK }, (_, i) => `<i class="${i < r ? 'on' : ''}"></i>`).join('');
+      card.innerHTML =
+        `<div class="sk-ico">${icon(d.icon)}</div>` +
+        `<div class="sk-body"><div class="sk-top"><b>${d.name}</b><span class="pips">${pips}</span></div>` +
+        `<p class="sk-text">${r ? d.rank(r) : d.text}</p>` +
+        (r < MAX_RANK ? `<p class="sk-next">Rank ${r + 1}: ${d.rank(r + 1)}</p>` : '<p class="sk-next">Mastered</p>') +
+        `</div>`;
+      const plus = document.createElement('button');
+      plus.className = 'sk-plus';
+      plus.textContent = '+';
+      plus.disabled = !!block;
+      plus.title = block ?? `Raise ${d.name}`;
+      if (block && block.startsWith('Needs')) {
+        plus.textContent = `Lv ${rankLevel(r + 1)}`;
+        plus.classList.add('lock');
+      }
+      plus.onclick = () => {
+        if (game.raiseSkill(id)) buildHero(id);
       };
-      box.appendChild(b);
+      card.appendChild(plus);
+      box.appendChild(card);
+      if (flash === id) {
+        bump(card.querySelector('.pips')!, 1.35);
+        gsap.fromTo(card, { backgroundColor: 'rgba(255, 211, 107, 0.35)' }, { backgroundColor: 'rgba(0, 0, 0, 0.25)', duration: 0.8, clearProps: 'backgroundColor' });
+      }
+    }
+    show('hero-reset', heroFrom === 'rest' && Object.keys(h.skills).length > 0);
+  };
+  const openHero = (from: 'game' | 'rest') => {
+    if (isOpen('hero')) return;
+    if (from === 'game' && game.state !== 'play') return;
+    heroFrom = from;
+    buildHero();
+    show('hero');
+    if (from === 'game') {
+      input.enabled = false;
+      input.reset();
+      game.cancelInput();
+      heroBefore = game.state;
+      game.state = 'pause';
     }
   };
+  const closeHero = () => {
+    show('hero', false);
+    if (heroFrom === 'game' && game.state === 'pause') {
+      game.state = heroBefore;
+      input.enabled = true;
+    }
+    if (heroFrom === 'rest') refreshRestHero();
+  };
+  const refreshRestHero = () => {
+    const n = game.hero.points;
+    $('rest-hero').innerHTML = `${icon('star')} Hero skills · Level ${game.hero.level}${n ? ` · <b>${n} point${n > 1 ? 's' : ''}</b>` : ''}`;
+    $('rest-hero').classList.toggle('primary', n > 0);
+  };
+  $('level').addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    openHero('game');
+  });
+  $('hero-close').onclick = closeHero;
+  $('hero-reset').onclick = () => {
+    const n = game.resetSkills();
+    if (n) toast(`${n} skill point${n > 1 ? 's' : ''} returned`);
+    buildHero();
+  };
+  $('rest-hero').onclick = () => openHero('rest');
   const showRest = (next: number) => {
     restNext = next;
     shrineUsed = false;
@@ -345,7 +412,7 @@ function boot(): void {
       `Floor ${next - 1} cleared in ${fmtTime(game.floorSeconds)}. The stone is still here. Health ${hp} → ${after}. ` +
       `Next: Floor ${next}${next > 6 ? ' (Endless)' : ''}. Your run is saved here.`;
     buildShrine();
-    buildPerks();
+    refreshRestHero();
     show('rest');
   };
   $('shrine-offer').onclick = () => {
@@ -471,6 +538,8 @@ function boot(): void {
   });
 
   tap($('btn-crouch'), () => game.toggleCrouch());
+  tap($('btn-dash'), () => game.dash());
+  tap($('btn-stone'), () => game.stoneSkin());
 
   // backpack slots: tap to use, hold to drop (slots added by a Satchel are wired when they appear)
   const wireSlot = (el: HTMLButtonElement) => {

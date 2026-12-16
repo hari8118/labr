@@ -13,6 +13,8 @@
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@ld/shared": "*",
+    "gsap": "^3.15.1",
+    "postprocessing": "^6.39.6",
     "three": "^0.187.0"
   },
   "devDependencies": {

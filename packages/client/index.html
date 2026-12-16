@@ -18,10 +18,12 @@
     <div id="nv"></div>
     <div id="vignette"></div>
     <div id="hurt"></div>
+    <div id="floaters"></div>
+    <div id="stonefx"></div>
     <div id="dmg-dir"></div>
     <div id="hud" class="hidden">
       <div id="bars">
-        <div id="hp" class="bar"><div id="hp-fill" class="fill"></div><span id="hp-text"></span></div>
+        <div id="hp" class="bar"><div id="hp-lag" class="lag"></div><div id="hp-fill" class="fill"></div><span id="hp-text"></span></div>
         <div id="stamina" class="bar"><div id="stamina-fill" class="fill"></div><span id="stamina-label"></span></div>
         <div id="torchbar" class="bar thin"><div id="torch-fill" class="fill"></div></div>
         <div id="armorbar" class="bar thin hidden"><div id="armor-fill" class="fill"></div></div>
@@ -50,6 +52,8 @@
       <button id="btn-throw" class="hud-btn hidden" aria-label="Throw (hold to aim)" data-icon="grenade"></button>
       <div id="throw-cancel" class="hidden">✖<span>Cancel</span></div>
       <button id="btn-camera" class="hud-btn" aria-label="Switch camera">FPP</button>
+      <button id="btn-dash" class="hud-btn ability hidden" aria-label="Dash (Q)" data-icon="dash"><i class="cd"></i></button>
+      <button id="btn-stone" class="hud-btn ability hidden" aria-label="Stone Skin (V)" data-icon="stoneskin"><i class="cd"></i></button>
       <button id="btn-sprint" class="hud-btn" aria-label="Sprint toggle" data-icon="sprint"></button>
       <button id="btn-crouch" class="hud-btn" aria-label="Crouch toggle" data-icon="crouch"></button>
       <div id="tip"></div>
@@ -120,7 +124,7 @@
         <h3>Worlds</h3>
         <p>Floor 1 Stone Catacombs · 2 Skull Ossuary · 3 Thorn Hedge · 4 Energy Fields · 5 Frozen Crypt · 6 Magma Forge. Each world has its own monsters and more of certain items.</p>
         <h3>Your hero</h3>
-        <p>Killing monsters, finding runes, opening chests, surviving shifts and clearing floors give XP. Each level gives more health, stamina and damage, and a perk point to spend in the Rest Chamber.</p>
+        <p>Killing monsters, finding runes, opening chests, surviving shifts and clearing floors give XP. Each level gives more health, stamina and damage, and skill points (a bonus point every 5th level). Tap LV at the top left any time to open your Hero skills: Vitality, Stamina, Strength, Agility (Dash, Q), Night Sight, Invincibility (Stone Skin, V), Stealth (backstabs) and Survival. Three quick hits in a row end in a finisher. You can reset your skills for free in the Rest Chamber.</p>
         <div class="buttons"><button id="how-close" class="primary">Close</button></div>
       </div>
     </div>
@@ -139,10 +143,7 @@
       <div class="panel-inner">
         <h2>Rest Chamber</h2>
         <p id="rest-info" class="small"></p>
-        <div id="perk-box" class="hidden">
-          <h3 id="perk-title">Choose a perk</h3>
-          <div id="perk-list" class="choice"></div>
-        </div>
+        <div class="buttons left"><button id="rest-hero">Hero skills</button></div>
         <h3>Swap Shrine</h3>
         <p class="small">Offer 2 items from your backpack for 1 random item of a higher tier.</p>
         <div id="shrine-slots" class="choice"></div>
@@ -162,6 +163,22 @@
         <div class="buttons center">
           <button id="v-menu">Main menu</button>
           <button id="v-endless" class="primary">Keep descending (Endless)</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="hero" class="overlay panel hidden">
+      <div class="panel-inner hero-inner">
+        <div class="hero-head">
+          <h2>Hero</h2>
+          <div id="hero-level"></div>
+          <div id="hero-xp" class="bar thin"><div id="hero-xp-fill" class="fill"></div></div>
+          <div id="hero-points"></div>
+        </div>
+        <div id="skill-list"></div>
+        <div class="buttons">
+          <button id="hero-reset" class="hidden">Reset skills (free here)</button>
+          <button id="hero-close" class="primary">Back</button>
         </div>
       </div>
     </div>

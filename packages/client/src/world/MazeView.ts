@@ -1,3 +1,4 @@
+import { fireGeometry, fireMaterial } from '../render/fire';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CELL, FLAG_SIGIL, WALL_H, WALL_T, type Floor, type Maze, N, S, W, type WorldDef } from '@ld/shared';
@@ -267,8 +268,9 @@ export class MazeView {
     const head = new THREE.CylinderGeometry(0.055, 0.045, 0.12, 6).translate(0, 0.39, 0).rotateX(0.35).translate(0, 0, 0.3);
     const sconceGeo = mergeGeometries([bracket, stick, head])!;
     const sconceMat = simpleMaterial(preset, 0x2e2a26);
-    const flameGeo = new THREE.ConeGeometry(0.09, 0.34, 6).translate(0, 0.17, 0);
-    const flameMat = new THREE.MeshBasicMaterial({ color: world.flame, fog: false });
+    const flameGeo = fireGeometry(0.3, 0.52).translate(0, -0.06, 0);
+    const flameMat = fireMaterial(world.flame, 0xffd27a);
+    flameMat.uniforms.intensity.value = preset.post === 'off' ? 1.6 : 2.4;
     const sconceMesh = new THREE.InstancedMesh(sconceGeo, sconceMat, floor.sconces.length);
     this.flameMesh = new THREE.InstancedMesh(flameGeo, flameMat, floor.sconces.length);
     const glowPos = new Float32Array(floor.sconces.length * 3);
@@ -322,7 +324,7 @@ export class MazeView {
         this.flameMesh.setMatrixAt(i, ZERO);
         continue;
       }
-      const f = 0.85 + Math.sin(time * 13 + i * 7.1) * 0.1 + Math.sin(time * 23.7 + i * 3.3) * 0.07;
+      const f = 0.92 + Math.sin(time * 13 + i * 7.1) * 0.05 + Math.sin(time * 23.7 + i * 3.3) * 0.04;
       this.tmpS.makeScale(1, f, 1);
       this.tmpM.multiplyMatrices(this.flameBase[i], this.tmpS);
       this.flameMesh.setMatrixAt(i, this.tmpM);

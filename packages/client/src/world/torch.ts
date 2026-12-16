@@ -1,3 +1,4 @@
+import { fireGeometry, fireMaterial } from '../render/fire';
 import * as THREE from 'three';
 
 /**
@@ -11,6 +12,9 @@ export class HandTorch {
   private flame: THREE.Mesh;
   private inner: THREE.Mesh;
   private glow: THREE.Sprite;
+  private fire: THREE.ShaderMaterial;
+  /** Fake-glow strength: lower when real bloom is on. */
+  private glowK = 1;
   private materials: THREE.Material[] = [];
   private geometries: THREE.BufferGeometry[] = [];
 
@@ -36,10 +40,10 @@ export class HandTorch {
       geo(new THREE.CylinderGeometry(0.05, 0.04, 0.12, 7).translate(0, 0.5, 0)),
       mat(new THREE.MeshLambertMaterial({ color: 0x2a1d14 })),
     );
-    this.flame = new THREE.Mesh(
-      geo(new THREE.ConeGeometry(0.075, 0.28, 7).translate(0, 0.14, 0)),
-      mat(new THREE.MeshBasicMaterial({ color: 0xff8a2a, fog: false })),
-    );
+    // animated fire (shader quad); the inner cone stays as a hot core on Low
+    this.fire = fireMaterial(0xff4208, 0xffc860);
+    this.flame = new THREE.Mesh(geo(fireGeometry(0.26, 0.46)), mat(this.fire));
+    this.flame.frustumCulled = false;
     this.inner = new THREE.Mesh(
       geo(new THREE.ConeGeometry(0.04, 0.16, 6).translate(0, 0.08, 0)),
       mat(new THREE.MeshBasicMaterial({ color: 0xffe08a, fog: false })),
@@ -82,22 +86,32 @@ export class HandTorch {
 
   update(time: number): void {
     const lit = this.level > 0;
-    this.flame.visible = this.inner.visible = lit;
+    this.flame.visible = lit;
+    this.inner.visible = lit && this.glowK === 1;
     const f = 0.85 + Math.sin(time * 14) * 0.08 + Math.sin(time * 27.3) * 0.07;
     const k = 0.55 + 0.45 * Math.min(1, this.level);
-    this.flame.scale.set((1 + (f - 1) * 0.5) * k, f * k, (1 + (f - 1) * 0.5) * k);
-    this.inner.scale.set(k, (0.9 + (f - 0.85)) * k, k);
-    this.flame.rotation.y = time * 2;
+    this.flame.scale.set((1 + (f - 1) * 0.3) * k, (0.9 + (f - 0.85) * 0.6) * k, 1);
+    this.inner.scale.set(k * 0.8, (0.9 + (f - 0.85)) * k * 0.8, k * 0.8);
     const glow = this.glow.material;
     if (lit) {
       glow.color.setHex(0xffb070);
-      glow.opacity = (0.75 + (f - 0.85) * 1.2) * (0.6 + 0.4 * Math.min(1, this.level));
-      this.glow.scale.setScalar(0.9 * k);
+      glow.opacity = (0.75 + (f - 0.85) * 1.2) * (0.6 + 0.4 * Math.min(1, this.level)) * this.glowK;
+      this.glow.scale.setScalar((this.glowK < 1 ? 0.55 : 0.9) * k);
     } else {
       glow.color.setHex(0xff4a1a);
       glow.opacity = 0.3 + Math.sin(time * 3) * 0.06;
       this.glow.scale.setScalar(0.28);
     }
+  }
+
+  /**
+   * With real bloom on, the fake glow sprite would double up into a big blurry ball:
+   * dim it and push the flame into HDR so bloom makes a tight, hot glow instead.
+   */
+  setBloom(on: boolean): void {
+    this.glowK = on ? 0.3 : 1;
+    this.fire.uniforms.intensity.value = on ? 2.4 : 1.6;
+    (this.inner.material as THREE.MeshBasicMaterial).color.setHex(0xffe08a).multiplyScalar(on ? 2.2 : 1);
   }
 
   dispose(): void {

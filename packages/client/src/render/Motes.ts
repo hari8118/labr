@@ -16,6 +16,13 @@ export class Motes {
   private fall = 0.05;
   private mat: THREE.PointsMaterial;
   private geo = new THREE.BufferGeometry();
+  private count = 0;
+  /** Share of the world's specks drawn (quality preset). */
+  set density(k: number) {
+    this.dens = k;
+    this.geo.setDrawRange(0, Math.round(Math.min(MAX, this.count) * k));
+  }
+  private dens = 1;
 
   constructor(glow: THREE.Texture) {
     for (let i = 0; i < MAX; i++) {
@@ -43,7 +50,8 @@ export class Motes {
     this.mat.color.setHex(w.motes.color);
     this.mat.size = w.motes.size * 2.2;
     this.fall = w.motes.fall;
-    this.geo.setDrawRange(0, Math.min(MAX, w.motes.count));
+    this.count = w.motes.count;
+    this.density = this.dens;
   }
 
   update(dt: number, cam: THREE.Vector3): void {
@@ -67,6 +75,10 @@ export class Motes {
       this.pos[k + 1] = y;
       this.pos[k + 2] = z;
     }
-    this.geo.attributes.position.needsUpdate = true;
+    // upload only the specks in use
+    const attr = this.geo.attributes.position as THREE.BufferAttribute;
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, n * 3);
+    attr.needsUpdate = true;
   }
 }

@@ -47,6 +47,12 @@ export class CameraRig {
     return this.mode === 'tpp' ? [-1.0, 0.85] : [-1.35, 1.35];
   }
 
+  private kickK = 0;
+  /** Widen the view for a moment (speed feel): 0.06 = 6% wider. */
+  kick(k: number): void {
+    this.kickK = Math.max(this.kickK, k);
+  }
+
   update(dt: number, p: Player, maze: Maze): void {
     const target = this.mode === 'tpp' ? 1 : 0;
     this.blend += Math.sign(target - this.blend) * Math.min(Math.abs(target - this.blend), dt / 0.3);
@@ -87,7 +93,9 @@ export class CameraRig {
 
     this.camera.position.lerpVectors(this.fppPos, this.tppPos, t);
     this.camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ');
-    let fov = this.fppFov + (TPP.fov - this.fppFov) * t;
+    // a short FOV punch (dash, explosions) that eases back
+    this.kickK = Math.max(0, this.kickK - dt * 0.35);
+    let fov = (this.fppFov + (TPP.fov - this.fppFov) * t) * (1 + this.kickK);
     // narrow screens (a tablet held upright, a square foldable): keep the side-to-side view of a
     // 3:2 screen instead of zooming in, by widening the vertical angle (capped at 100°)
     const aspect = this.camera.aspect;

@@ -191,7 +191,8 @@ export class Models {
     const head = Models.bone(obj, 'head');
     if (!head) return;
     const geo = new THREE.SphereGeometry(0.075, 8, 6);
-    const mat = new THREE.MeshBasicMaterial({ color, fog: false });
+    // HDR colour: the bloom pass turns these into glowing eyes in the dark (tone mapping keeps them in range on Low)
+    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(3), fog: false });
     for (const s of [-1, 1]) {
       const e = new THREE.Mesh(geo, mat);
       e.position.set(s * spread, 0.36, 0.5);

@@ -1,5 +1,5 @@
 # LABYRINTH DUNGEON — Final Game Design & Implementation Document
-**Version 1.1** · 14 Dec 2026 · Replaces PLAN.md v1–v3 · v1.1 adds the play-test changes: grey mountain stone, light decides how far you see (§9.4), night goggles and torches as spawns, monsters bigger than the player (§11.2), dungeon traps (§4.5) and screen scaling for every Android phone and tablet (§20.9)
+**Version 1.2** · 16 Dec 2026 · Replaces PLAN.md v1–v3 · v1.2 adds the cinematic graphics pass (bloom, colour grading, animated fire, four quality tiers that step up and down by themselves, §20.2), smooth animated UI, and the skill tree with Dash and Stone Skin (§17.1) · v1.1 added the play-test changes: grey mountain stone, light decides how far you see (§9.4), night goggles and torches as spawns, monsters bigger than the player (§11.2), dungeon traps (§4.5) and screen scaling for every Android phone and tablet (§20.9)
 Status: this is the baseline the game will be built from. It becomes final once the open decisions in §29 are answered.
 
 | Part | Contents |
@@ -665,6 +665,28 @@ Pause: Resume · Settings · Controls · Leave (confirm). Back button = pause.
 ---
 
 ## 17. Progression, saves & records
+### 17.1 Hero level and skills (v1.2, replaces the v1.1 perks)
+- **XP** from kills (more for Big and Giant monsters), runes, chests, surviving shifts and clearing floors. Each level adds +5 health, +3 stamina and +2% damage on its own.
+- **Skill points:** 1 per level, 2 on every 5th level. Spend them any time by tapping the level badge (the game pauses), or in the Rest Chamber. The Rest Chamber can also refund all points.
+- **8 skills, 5 ranks each.** Rank 1 is open from the start; rank *r* needs hero level 2·(r−1).
+
+| Skill | Per rank | Extra |
+|---|---|---|
+| Vitality | +12 max health, +0.25 health/s regen | regen only after 8 s without damage |
+| Stamina | +15 max stamina, +12% refill | |
+| Strength | +10% melee damage, +12% knockback | weapons wear 8% slower per rank |
+| Agility | +3% move speed | rank 1 unlocks **Dash** (dodge ~3.5 m, untouchable for 0.35 s, 10 stamina; cooldown 7 s → 3.4 s at rank 5) |
+| Night Sight | see 1.3 m farther (half as much with a light in hand), +15% dim light | |
+| Invincibility | +0.12 s safety after each hit | rank 1 unlocks **Stone Skin** (3 s → 5 s of no damage except a Shift crush; cooldown 80 s → 48 s) |
+| Stealth | −10% noise | backstab ×2.3 → ×3.5 |
+| Survival | heals +15%, torches +12% longer | +12% item drops |
+
+- **Backstab:** a hit on a monster that has not noticed you, from behind, deals ×2 or more.
+- **Combo:** the 3rd hit within 1.2 s is a finisher (×1.5 damage, ×1.6 knockback).
+- **Awareness markers:** a yellow **?** over a monster that heard something, a red **!** when it has seen you.
+- Damage numbers float up from every hit.
+- Saves from v0.3 with perks are converted: each perk taken becomes a free skill point.
+
 **Starting kits** (choose one at the start of a run):
 
 | Kit | Items | Unlocked by |
@@ -792,31 +814,36 @@ labyrinth-dungeon/
 | Minimum | Android 8+ with **WebGL2** and an updated Android System WebView | Unsupported devices see a friendly message |
 
 ### 20.2 Quality presets (chosen automatically, can be changed)
-| Setting | Low | Medium | High |
-|---|---|---|---|
-| FPS target | 30 | 60 | 60 |
-| Pixel ratio cap (× adaptive 0.6–1.0) | 1.0 | 1.5 | 2.0 |
-| Dynamic light pool | 2 | 4 | 6 |
-| Materials | Lambert (cheapest) | Phong + normal maps | PBR (Standard) + normal maps |
-| Shadows | Blob shadows | Blob shadows | Blob shadows + light-mask occlusion (§20.4) |
-| Fog / view distance | 18 m | 24 m | 30 m |
-| Textures | 256 px | 512 px | 512 px + detail maps |
-| Max particles | 150 | 400 | 1000 |
-| Hedge foliage | Opaque leafy mesh | + some alpha cards | + full alpha cards |
-| Heat haze, bloom | Off | Off | Half-resolution |
-| Concurrent sounds | 16 | 24 | 32 |
+Four tiers so the same game suits a cheap phone, a flagship, a tablet or a PC (v1.2: Ultra added, bloom moved to Medium).
+
+| Setting | Low | Medium | High | Ultra |
+|---|---|---|---|---|
+| Meant for | old / budget phones | most phones and tablets | recent mid and high-end phones | flagships, PCs |
+| FPS target | 30 | 60 | 60 | 60 |
+| Pixel ratio cap (× adaptive 0.6–1.0) | 1.0 | 1.25 | 1.75 | 2.0 |
+| Dynamic light pool | 2 | 4 | 6 | 8 |
+| Materials | Lambert (cheapest) | Phong + normal maps | PBR (Standard) + normal maps | PBR, 1024 px textures, ×8 anisotropic |
+| Post-processing (bloom + colour grade + vignette + grain, one combined pass) | Off: CSS vignette, plain tone mapping | Lite: bloom at 40% resolution, 4 blur levels | Full: bloom at 60%, 6 levels, MSAA ×2 | Full, MSAA ×4 |
+| Floating dust / embers / snow | 35% | 70% | 100% | 100% |
+| Fog / view distance | 18 m | 24 m | 30 m | 36 m |
+| Shadows | Blob shadows | Blob shadows | Blob shadows + light-mask occlusion (§20.4) | same |
+| Concurrent sounds | 16 | 24 | 32 | 32 |
+
+Flames everywhere (hand torch, wall torches, fire stick) are an animated noise shader on a camera-facing quad, the same cost on every tier. Glowing eyes and fire are drawn brighter than white so bloom picks them up.
 
 **Auto-detect** on first launch:
 - a 3-second benchmark scene that measures frame time
-- the GPU name, checked against a list of known weak GPUs
+- the GPU name, checked against lists of known weak GPUs (old Mali, Adreno 5xx and below, PowerVR, Intel HD), strong mobile GPUs (recent Adreno 7xx, Mali-G7xx, Xclipse, Apple) and desktop GPUs
 - device memory and CPU core count
+
+**Auto steps both ways (v1.2):** on Auto, if the frame rate stays low after the render scale has reached its floor, the game drops one tier and remembers that tier as a ceiling for this device. After 25 s of smooth play at full scale it tries one tier higher, never above the remembered ceiling.
 
 ### 20.3 Rendering techniques
 1. **Instanced, chunked walls:** walls are grouped into 8×8-cell chunks, each one instanced mesh, so a chunk outside the view is skipped entirely. A whole floor is a handful of draw calls.
 2. **Wall animation in the vertex shader:** a per-wall "rise" value animates sinking and rising on the GPU. During a shift only changed walls update, which is cheap.
 3. **Fixed light pool:** three.js recompiles shaders when the *number* of lights changes, which causes stutter. So there are always exactly N lights, moved to the nearest light sources and dimmed to 0 when unused. Distant torches, fields and lava glow through emissive materials at almost no cost.
 4. **Shader warm-up:** every material is compiled behind the loading screen, so nothing compiles mid-game.
-5. **No post-processing on Low/Medium:** the vignette, damage flash and sanity effects are **CSS overlays at zero GPU cost**.
+5. **Post-processing only where it pays:** on Low the vignette and damage flash are **CSS overlays at zero GPU cost**. On Medium and up they move into the single combined grade pass (the `postprocessing` library merges bloom, grading, vignette, hurt tint and grain into one full-screen shader), so they cost nothing extra there either. The FPP hands are drawn after the world inside the same composer.
 6. **Cheap tricks for expensive looks:**
    - ice refraction → fresnel + a pre-baked reflection map
    - energy fields → additive scanline shader, no depth writes, limited overdraw
@@ -859,7 +886,9 @@ corridor. That looks wrong and leaks information. **Fix: a light visibility mask
 - The game checks the frame-time average over 2 s.
 - If it's more than 15% over target, render scale × 0.9 (minimum 0.6).
 - If it stays more than 20% under target for 5 s, render scale × 1.05.
-- A debug FPS / memory / draw-call overlay is available from day one.
+- A debug FPS / memory / draw-call overlay is available from day one (Settings → Show FPS and performance stats; off by default for players).
+- Frame time is smoothed (a short running average) before it drives movement, so a single slow frame does not make the camera jump.
+- UI animation (menus, banners, damage numbers, bar changes) uses GSAP and only `transform` and `opacity`, which the phone's compositor animates without re-laying out the page.
 
 ### 20.9 Screen sizes: every Android phone and tablet (play-test addition)
 - **One UI scale** (`--u`) is set from the screen: about 1.0 on a typical phone held sideways (~860×400 CSS px), down to 0.72 on small phones and up to 1.45 on tablets. Every HUD size (bars, buttons, slots, minimap, joystick radius, text) is multiplied by it, so the layout looks the same on a 5" phone and a 12" tablet.

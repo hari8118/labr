@@ -32,6 +32,9 @@ and what is missing: [STATUS.md](STATUS.md).
 | Backpack slots: tap to use (medkit, goggles, chalk, compass…), hold to drop. Tap a grenade or flare to pick what the throw button throws | 1–5 |
 | ⬇ button: crouch (quiet and harder to see, but slow) | X or Ctrl |
 | 📷 button: FPP / TPP (long-press: swap shoulder) | C |
+| Dash button (after you learn Agility): quick dodge, briefly untouchable | Q |
+| Stone Skin button (after you learn Invincibility): a few seconds of no damage | V |
+| **LV** badge (top left): open the Hero screen and spend skill points (pauses the game) | |
 | 🏃 button: sprint toggle · ⚙ settings and pause (also the Android Back button) | |
 | Minimap: tap for the full map, tap again to close | |
 
@@ -41,7 +44,8 @@ and what is missing: [STATUS.md](STATUS.md).
 3. When the bell tolls, get onto a **glowing blue sigil**. Anyone off a sigil when the walls move takes heavy damage, and skeletons caught there are crushed.
 4. After the next Shift a **green beam** marks the stairway. Reach it and tap **Descend** before the Shift after that.
 5. Watch the floor: darker plates, hissing grates and dusty ceilings are traps. Keep a light: without one you see almost nothing.
-6. From Floor 3 the **Warden** hunts by sound. It can only be stunned until Floor 6, where it guards the way out.
+6. Level up from kills, runes and shifts, then tap the **LV** badge to raise skills. Hit monsters from behind before they notice you (no **?** or **!** above them) for a backstab.
+7. From Floor 3 the **Warden** hunts by sound. It can only be stunned until Floor 6, where it guards the way out.
 
 ## Develop
 ```bash

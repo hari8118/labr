@@ -1,3 +1,4 @@
+import { bannerIn, bannerOut, bump, Floaters, gsap } from './anim';
 import { ITEM_CHARGE, ITEMS, TORCH_BURN, VEST, WEAPONS, type WeaponKind } from '@ld/shared';
 import { icon } from './icons';
 import type { Inventory } from '../game/Inventory';
@@ -8,6 +9,7 @@ const $ = (id: string) => document.getElementById(id)!;
 export class Hud {
   private last = new Map<string, string>();
   private hpFill = $('hp-fill');
+  private hpLag = $('hp-lag');
   private hp = $('hp');
   private hpText = $('hp-text');
   private stFill = $('stamina-fill');
@@ -40,6 +42,11 @@ export class Hud {
   private guideEl = $('guide');
   private throwBtn = $('btn-throw');
   private hurtLevel = 0;
+  /** True while the cinematic shader draws the vignette and hurt glow (the page overlays stay off). */
+  shaderFx = false;
+  get hurtValue(): number {
+    return this.hurtLevel;
+  }
   private dmgLevel = 0;
   private bannerTimer = 0;
 
@@ -52,13 +59,15 @@ export class Hud {
   vitals(health: number, maxHealth: number, stamina: number, tired: boolean, exhausted: boolean, torch: number): void {
     const hp = Math.max(0, Math.ceil(health));
     this.set('hp', `${hp}`, () => {
-      this.hpFill.style.width = `${(hp / maxHealth) * 100}%`;
+      const f = Math.min(1, hp / maxHealth).toFixed(3);
+      this.hpFill.style.transform = `scaleX(${f})`;
+      this.hpLag.style.transform = `scaleX(${f})`;
       this.hpText.textContent = `${hp}`;
       this.hp.classList.toggle('low', hp <= 30);
     });
     const st = Math.round(stamina);
     this.set('st', `${st}|${tired}|${exhausted}`, () => {
-      this.stFill.style.width = `${st}%`;
+      this.stFill.style.transform = `scaleX(${Math.min(1, st / 100).toFixed(3)})`;
       this.st.classList.toggle('tired', tired && !exhausted);
       this.st.classList.toggle('exhausted', exhausted);
       this.stLabel.textContent = exhausted ? 'EXHAUSTED' : tired ? 'TIRED' : '';
@@ -67,12 +76,13 @@ export class Hud {
     // torch fuel (dimmed while the torch is put away: torch < 0)
     const tf = Math.round((Math.abs(torch) / TORCH_BURN) * 100);
     this.set('torch', `${tf}|${torch < 0}`, () => {
-      this.torchFill.style.width = `${torch < 0 ? 100 : tf}%`;
+      this.torchFill.style.transform = `scaleX(${torch < 0 ? 1 : Math.min(1, tf / 100).toFixed(3)})`;
       this.torchFill.parentElement!.classList.toggle('away', torch < 0);
     });
     // tired / near-death darkens the edges of the screen
     const v = Math.max(exhausted ? 0.75 : tired ? 0.4 : 0, hp <= 30 ? 0.55 : 0);
-    this.set('vig', v.toFixed(2), () => (this.vignette.style.opacity = v.toFixed(2)));
+    const vv = this.shaderFx ? 0 : v;
+    this.set('vig', vv.toFixed(2), () => (this.vignette.style.opacity = vv.toFixed(2)));
   }
 
   /** Shift timer: calm, warning (bell rang), or moving. */
@@ -100,7 +110,7 @@ export class Hud {
     const a = Math.round((points / VEST.points) * 100);
     this.set('armor', `${a}`, () => {
       this.armorBar.classList.toggle('hidden', a <= 0);
-      this.armorFill.style.width = `${a}%`;
+      this.armorFill.style.transform = `scaleX(${Math.min(1, a / 100).toFixed(3)})`;
     });
   }
 
@@ -110,7 +120,7 @@ export class Hud {
     this.set('boss', `${f}|${stunned}`, () => {
       this.bossBar.classList.toggle('hidden', f < 0);
       this.bossBar.classList.toggle('stunned', stunned);
-      this.bossFill.style.width = `${Math.max(0, f)}%`;
+      this.bossFill.style.transform = `scaleX(${(Math.max(0, f) / 100).toFixed(3)})`;
     });
   }
 
@@ -208,13 +218,17 @@ export class Hud {
   }
 
   /** Level badge and experience bar (§8.4). */
+  private shownLevel = 0;
   xp(level: number, frac: number, points: number): void {
     const f = Math.round(Math.min(1, frac) * 100);
     this.set('xp', `${level}|${f}|${points}`, () => {
-      (document.getElementById('xp-fill') as HTMLElement).style.width = `${f}%`;
+      if (this.shownLevel && level > this.shownLevel) bump(document.getElementById('level')!, 1.6);
+      this.shownLevel = level;
+      (document.getElementById('xp-fill') as HTMLElement).style.transform = `scaleX(${(f / 100).toFixed(3)})`;
       const lv = document.getElementById('level')!;
       lv.textContent = `LV ${level}${points ? ' ★' : ''}`;
-      lv.title = points ? `${points} perk point${points > 1 ? 's' : ''} to spend in the Rest Chamber` : `Level ${level}`;
+      lv.classList.toggle('points', points > 0);
+      lv.title = points ? `${points} skill point${points > 1 ? 's' : ''}: tap to open your Hero skills` : `Level ${level}: tap for your Hero skills`;
     });
   }
 
@@ -229,6 +243,27 @@ export class Hud {
     el.classList.add('show');
     window.clearTimeout(this.popTimer);
     this.popTimer = window.setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  private floaters = new Floaters(document.getElementById('floaters')!);
+  /** Floating combat text at a screen position (CSS pixels). */
+  floatText(x: number, y: number, text: string, cls = '', big = false): void {
+    this.floaters.show(x, y, text, cls, big);
+  }
+
+  /** An ability button: hidden until unlocked, a cooldown wedge, glowing when ready or active. */
+  ability(id: 'dash' | 'stone', unlocked: boolean, cooldown: number, active: boolean): void {
+    const deg = Math.round(Math.max(0, Math.min(1, cooldown)) * 72) * 5;
+    this.set(`ab-${id}`, `${unlocked}|${deg}|${active}`, () => {
+      const el = document.getElementById(id === 'dash' ? 'btn-dash' : 'btn-stone')!;
+      const was = el.classList.contains('ready');
+      el.classList.toggle('hidden', !unlocked);
+      el.style.setProperty('--cd', `${deg}deg`);
+      el.classList.toggle('ready', unlocked && deg === 0 && !active);
+      el.classList.toggle('active', active);
+      if (!was && unlocked && deg === 0 && !active) bump(el, 1.2);
+      if (id === 'stone') document.getElementById('stonefx')!.classList.toggle('on', active);
+    });
   }
 
   /** A quick full-screen flash (a jumpscare, a curse). */
@@ -304,7 +339,7 @@ export class Hud {
   showBanner(big: string, small = '', seconds = 3): void {
     this.banner.querySelector('.big')!.textContent = big;
     this.banner.querySelector('.small')!.textContent = small;
-    this.banner.classList.add('show');
+    bannerIn(this.banner);
     this.bannerTimer = seconds;
   }
 
@@ -315,11 +350,11 @@ export class Hud {
     }
     if (this.hurtLevel > 0) {
       this.hurtLevel = Math.max(0, this.hurtLevel - dt * 1.6);
-      this.hurt.style.opacity = this.hurtLevel.toFixed(2);
+      this.hurt.style.opacity = this.shaderFx ? '0' : this.hurtLevel.toFixed(2);
     }
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) this.banner.classList.remove('show');
+      if (this.bannerTimer <= 0) bannerOut(this.banner);
     }
     if (this.tipTimer > 0) {
       this.tipTimer -= dt;
@@ -332,7 +367,8 @@ export class Hud {
     this.hurtLevel = this.dmgLevel = 0;
     this.hurt.style.opacity = '0';
     this.dmgDir.style.opacity = '0';
-    this.banner.classList.remove('show');
+    gsap.killTweensOf(this.banner);
+    this.banner.style.opacity = '0';
     this.tipEl.classList.remove('show');
     this.tipTimer = 0;
   }

@@ -81,17 +81,20 @@ import {
   heroStats,
   killXp,
   newHero,
-  perkChoices,
-  PERKS,
+  migrateHero,
+  raiseSkill,
+  resetSkills,
   XP,
   type HeroState,
-  type PerkId,
+  type SkillId,
   pickMob,
   worldOf,
   type WorldDef,
   type WeaponKind,
 } from '@ld/shared';
-import { PRESETS, lowerPreset, type Preset } from '../render/presets';
+import { PRESETS, PRESET_ORDER, lowerPreset, raisePreset, type Preset } from '../render/presets';
+import { PostFX } from '../render/PostFX';
+import { fireTime } from '../render/fire';
 import { createWorldTextures, disposeTextures, type WorldTextures } from '../render/textures';
 import { LightMask } from '../render/lightMask';
 import { AdaptiveResolution } from '../render/adaptiveRes';
@@ -210,8 +213,19 @@ export class Game {
   /** Your level, experience and perks (§8.4). */
   hero: HeroState = newHero();
   private heroK = heroStats(this.hero);
-  /** The perks offered in this Rest Chamber visit. */
-  private offered: PerkId[] = [];
+  /** Abilities (v0.4): Stone Skin time left and cooldowns, in seconds. */
+  stoneT = 0;
+  stoneCd = 0;
+  dashCd = 0;
+  /** Seconds since you were last hurt (Vitality regeneration waits for a quiet moment). */
+  private sinceHurt = 99;
+  /** Melee combo: hits in a row, and time left to land the next one. */
+  private combo = 0;
+  private comboT = 0;
+  private tmpProj = new THREE.Vector3();
+  /** "?" (heard something) and "!" (spotted you) over monsters' heads. */
+  private alerts = new Map<Monster, { s: THREE.Sprite; unaware: boolean; t: number; mark: '' | '?' | '!' }>();
+  private alertTex: Record<'?' | '!', THREE.Texture> | null = null;
   spec!: FloorSpec;
   /** 'title' (attract mode), 'play', 'pause', 'dead', 'transition'. */
   state: 'title' | 'play' | 'pause' | 'dead' | 'transition' = 'title';
@@ -242,6 +256,11 @@ export class Game {
   private tppTorch: HandTorch;
   private hemi: THREE.HemisphereLight;
   private adaptive = new AdaptiveResolution();
+  /** The cinematic pass (bloom, grade); null until the models are loaded. */
+  post: PostFX | null = null;
+  /** Seconds of steady full-speed play on auto quality, to step quality up on strong devices. */
+  private smoothFor = 0;
+  private avgFrame = 16.7;
   private rng = new Rng(randomSeed());
   private time = 0;
   private lastFrame = 0;
@@ -354,11 +373,12 @@ export class Game {
     this.preset = PRESETS[initialPreset];
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: this.preset.antialias,
+      antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.autoClear = false;
+    this.renderer.info.autoReset = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = settings.brightness;
     this.scene.background = new THREE.Color(FOG_COLOR);
@@ -417,6 +437,14 @@ export class Game {
     this.art = new ItemArt(this.models, this.mask, this.glowTex);
     this.art.setPreset(this.preset);
     this.vm = new ViewModel(this.art, this.vmTorch);
+    this.post = new PostFX(this.renderer, this.scene, this.vm.scene, this.camera);
+    this.post.setPreset(this.preset);
+    this.post.setWorld(this.world.id);
+    this.post.setExposure(settings.brightness);
+    this.ui.hud.shaderFx = this.post.enabled;
+    this.vmTorch.setBloom(this.post.enabled);
+    this.tppTorch.setBloom(this.post.enabled);
+    this.resize();
     this.avatar = new PlayerAvatar(this.models, this.art, this.tppTorch);
     this.scene.add(this.avatar.root);
     this.monsters = new Monsters(this.models, {
@@ -461,6 +489,14 @@ export class Game {
     this.lightTarget = new Array(p.lights).fill(0);
     this.slotSconce = new Array(p.lights).fill(-1);
     this.adaptive.reset();
+    this.smoothFor = 0;
+    this.motes.density = p.motes;
+    if (this.post) {
+      this.post.setPreset(p);
+      this.ui.hud.shaderFx = this.post.enabled;
+      this.vmTorch.setBloom(this.post.enabled);
+      this.tppTorch.setBloom(this.post.enabled);
+    }
     if (this.loaded) this.needsResize = true;
     else this.resize();
     if (this.loaded) {
@@ -518,7 +554,7 @@ export class Game {
     this.retries = r.retries;
     this.stats = { ...r.stats };
     this.inv.load(r.inv);
-    this.hero = r.hero ? { ...r.hero, perks: { ...r.hero.perks } } : newHero();
+    this.hero = migrateHero(r.hero);
     this.applyHero();
     this.player.health = Math.min(r.health, this.player.maxHealth);
     this.player.stamina = this.player.staminaMax;
@@ -614,7 +650,7 @@ export class Game {
       health: this.player.health,
       retries: this.retries,
       stats: { ...this.stats },
-      hero: { ...this.hero, perks: { ...this.hero.perks } },
+      hero: { ...this.hero, skills: { ...this.hero.skills } },
     });
   }
 
@@ -633,6 +669,7 @@ export class Game {
     p.stamina = Math.min(p.stamina, p.staminaMax);
     p.speedBonus = k.speed;
     this.dmgBonus = k.damage;
+    if (!k.stoneSkin) this.stoneT = 0;
   }
 
   /** Experience for something you did; a level-up is announced and makes you stronger at once. */
@@ -645,27 +682,164 @@ export class Game {
     this.player.heal(25);
     this.player.stamina = this.player.staminaMax;
     this.audio.levelUp();
+    this.glowBoost = 0.8;
+    this.flashScreen('#ffd36b', 0.3);
     this.particles.emit(this.player.x, 1, this.player.z, 40, 0xffd36b, { speed: 2.5, up: 2, life: 1.2, gravity: -1 });
-    this.ui.hud.showBanner(`LEVEL ${this.hero.level}`, 'Stronger, tougher, more breath. Spend your perk point in the Rest Chamber.', 3.5);
+    const pts = this.hero.points;
+    this.ui.hud.showBanner(`LEVEL ${this.hero.level}`, `Stronger, tougher, more breath · ${pts} skill point${pts === 1 ? '' : 's'}: tap LV to spend`, 3.5);
     vibrate([40, 40, 80]);
   }
 
-  /** Three perks to choose from in this Rest Chamber visit (empty with no points to spend). */
-  perkOffer(): PerkId[] {
-    if (this.hero.points <= 0) return [];
-    if (!this.offered.length) this.offered = perkChoices(this.hero, () => this.rng.next());
-    return this.offered;
-  }
-
-  takePerk(id: PerkId): boolean {
-    if (this.hero.points <= 0 || !this.offered.includes(id)) return false;
-    if ((this.hero.perks[id] ?? 0) >= PERKS[id].max) return false;
-    this.hero.perks[id] = (this.hero.perks[id] ?? 0) + 1;
-    this.hero.points--;
-    this.offered = [];
+  /** Spend a skill point (Hero screen). */
+  raiseSkill(id: SkillId): boolean {
+    if (!raiseSkill(this.hero, id)) return false;
     this.applyHero();
+    this.audio.pickup();
     this.saveRun();
     return true;
+  }
+
+  /** Take back every skill point (Rest Chamber). */
+  resetSkills(): number {
+    const n = resetSkills(this.hero);
+    this.applyHero();
+    this.saveRun();
+    return n;
+  }
+
+  // ---------- abilities (v0.4) ----------
+
+  /** Dash (Agility): a quick dodge in the direction you move (backwards if standing still); you cannot be hit during it. */
+  dash(): void {
+    const p = this.player;
+    const cd = this.heroK.dash;
+    if (!cd || this.dashCd > 0 || this.state !== 'play' || !p.alive || this.downed > 0) return;
+    if (p.stamina < 10) {
+      this.ui.toast('Too tired to dash');
+      return;
+    }
+    const mv = this.input.movement();
+    let fx = mv.x;
+    let fy = mv.y;
+    if (Math.hypot(fx, fy) < 0.2) {
+      fx = 0;
+      fy = -1;
+    }
+    const l = Math.hypot(fx, fy);
+    fx /= l;
+    fy /= l;
+    const sin = Math.sin(p.yaw);
+    const cos = Math.cos(p.yaw);
+    // forward is -Z turned by yaw, right is +X turned by yaw (as the player moves)
+    const dx = fx * cos - fy * sin;
+    const dz = -fx * sin - fy * cos;
+    // knock velocity decays at 7/s, so 22 m/s carries about 3 m
+    p.knock(dx * 22, dz * 22);
+    p.invulnerable = Math.max(p.invulnerable, 0.35);
+    p.stamina = Math.max(0, p.stamina - 10);
+    this.dashCd = cd;
+    this.audio.whoosh(0, 0.6);
+    this.rig.kick(0.08);
+    this.particles.emit(p.x, 0.4, p.z, 10, 0x9fd0ff, { speed: 1.5, life: 0.4 });
+    vibrate(20);
+  }
+
+  /** Stone Skin (Invincibility): nothing hurts you for a few seconds (moving walls still crush). */
+  stoneSkin(): void {
+    const s = this.heroK.stoneSkin;
+    if (!s || this.stoneCd > 0 || this.state !== 'play' || !this.player.alive) return;
+    this.stoneT = s.duration;
+    this.stoneCd = s.cooldown;
+    this.audio.thud(0, 0.8);
+    this.flashScreen('#9fd0ff', 0.35);
+    this.glowBoost = 0.5;
+    this.particles.emit(this.player.x, 1, this.player.z, 30, 0xbfd8f0, { speed: 2, up: 1.5, life: 0.8 });
+    vibrate([30, 30, 60]);
+  }
+
+  private updateAbilities(dt: number): void {
+    this.dashCd = Math.max(0, this.dashCd - dt);
+    this.stoneCd = Math.max(0, this.stoneCd - dt);
+    if (this.stoneT > 0) this.stoneT = Math.max(0, this.stoneT - dt);
+    this.comboT = Math.max(0, this.comboT - dt);
+    if (this.comboT <= 0) this.combo = 0;
+    // Vitality: heal slowly once nothing has hurt you for 8 s
+    this.sinceHurt += dt;
+    const p = this.player;
+    if (this.heroK.regen > 0 && this.sinceHurt > 8 && p.alive && this.downed <= 0 && this.state === 'play') p.heal(this.heroK.regen * dt);
+    const k = this.heroK;
+    this.ui.hud.ability('dash', !!k.dash, k.dash ? this.dashCd / k.dash : 0, false);
+    this.ui.hud.ability('stone', !!k.stoneSkin, k.stoneSkin ? this.stoneCd / k.stoneSkin.cooldown : 0, this.stoneT > 0);
+  }
+
+  private markTexture(ch: '?' | '!', color: string): THREE.Texture {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    g.font = 'bold 52px Georgia, serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.shadowColor = color;
+    g.shadowBlur = 12;
+    g.lineWidth = 6;
+    g.strokeStyle = 'rgba(0,0,0,0.85)';
+    g.strokeText(ch, 32, 34);
+    g.fillStyle = color;
+    g.fillText(ch, 32, 34);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+
+  private updateAlerts(dt: number): void {
+    if (!this.alertTex) this.alertTex = { '?': this.markTexture('?', '#ffd36b'), '!': this.markTexture('!', '#ff4a3a') };
+    const p = this.player;
+    for (const m of this.monsters.list) {
+      let a = this.alerts.get(m);
+      if (!a) {
+        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.alertTex['?'], transparent: true, depthWrite: false, fog: false }));
+        s.visible = false;
+        s.renderOrder = 6;
+        this.scene.add(s);
+        a = { s, unaware: true, t: 0, mark: '' };
+        this.alerts.set(m, a);
+      }
+      const unaware = this.monsters.unaware(m);
+      if (a.unaware && !unaware && m.alive && m.state !== 'flee' && m.state !== 'stagger' && m.kind !== 'warden') {
+        a.t = 1.3;
+      }
+      a.unaware = unaware;
+      a.t = Math.max(0, a.t - dt);
+      const mark: '' | '?' | '!' = !m.alive || m.state === 'lurk' ? '' : a.t > 0 ? '!' : m.state === 'investigate' ? '?' : '';
+      const near = Math.hypot(m.x - p.x, m.z - p.z) < 20;
+      a.s.visible = !!mark && near && this.state !== 'title';
+      if (!a.s.visible) {
+        a.mark = mark;
+        continue;
+      }
+      if (mark !== a.mark) {
+        (a.s.material as THREE.SpriteMaterial).map = this.alertTex[mark as '?' | '!'];
+        (a.s.material as THREE.SpriteMaterial).needsUpdate = true;
+        a.mark = mark;
+      }
+      const pop = mark === '!' ? 1 + Math.max(0, a.t - 1.0) * 2.5 : 1 + Math.sin(this.time * 4) * 0.06;
+      a.s.scale.setScalar(0.55 * pop * Math.max(1, m.size * 0.7));
+      a.s.position.set(m.x, m.height * 1.12 + 0.35 + (m.state === 'lurk' ? -99 : 0), m.z);
+    }
+    // forget monsters that are gone
+    for (const [m, a] of this.alerts) {
+      if (this.monsters.list.includes(m)) continue;
+      a.s.removeFromParent();
+      (a.s.material as THREE.SpriteMaterial).dispose();
+      this.alerts.delete(m);
+    }
+  }
+
+  /** Floating combat text above a point in the world. */
+  private floatAt(x: number, y: number, z: number, text: string, cls = '', big = false): void {
+    const v = this.tmpProj.set(x, y, z).project(this.camera);
+    if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) return;
+    this.ui.hud.floatText(((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight, text, cls, big);
   }
 
   /**
@@ -730,6 +904,7 @@ export class Game {
     this.sconceColor.setHex(world.flame).lerp(WHITE, 0.5);
     this.audio.setWorld(world.id);
     this.motes.setWorld(world);
+    this.post?.setWorld(world.id);
     this.view?.dispose();
     this.altar?.dispose();
     this.exit?.dispose();
@@ -842,12 +1017,14 @@ export class Game {
     const ratio = Math.min(window.devicePixelRatio || 1, this.preset.pixelRatioCap) * this.adaptive.scale;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h, false);
+    this.post?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
   setBrightness(v: number): void {
     this.renderer.toneMappingExposure = v;
+    this.post?.setExposure(v);
   }
 
   toggleCamera(): void {
@@ -869,21 +1046,34 @@ export class Game {
     if (elapsed < 1000 / cap - 2) return;
     this.lastFrame = now;
     if (elapsed > 500) return; // first frame or returning from background
-    const dt = Math.min(0.1, elapsed / 1000);
+    // steady the step: small jitter in frame timestamps would make motion shimmer
+    this.avgFrame += (elapsed - this.avgFrame) * 0.1;
+    const steady = Math.abs(elapsed - this.avgFrame) < this.avgFrame * 0.25 ? this.avgFrame : elapsed;
+    const dt = Math.min(0.1, steady / 1000);
     if (this.loaded) this.update(dt);
     // resizing clears the canvas, so only do it right before drawing a frame (no black flashes at a 30 fps cap)
     if (this.needsResize) this.resize();
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
-    if (this.loaded && this.rig.blend < 0.5 && this.state !== 'title') {
-      this.renderer.clearDepth();
-      this.renderer.render(this.vm.scene, this.camera);
+    const viewModel = this.loaded && this.rig.blend < 0.5 && this.state !== 'title';
+    this.renderer.info.reset();
+    if (this.post?.enabled) {
+      const p = this.player;
+      this.post.update(dt, p.health / p.maxHealth, this.ui.hud.hurtValue, this.glowBoost);
+      this.post.render(dt, viewModel);
+    } else {
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      if (viewModel) {
+        this.renderer.clearDepth();
+        this.renderer.render(this.vm.scene, this.camera);
+      }
     }
     this.trackPerformance(elapsed, dt, cap);
   };
 
   private update(dt: number): void {
     this.time += dt;
+    this.glowBoost = Math.max(0, this.glowBoost - dt * 1.5);
+    fireTime.value = this.time;
     const p = this.player;
     const playing = this.state === 'play';
     // a tiny freeze on solid hits makes them feel heavy
@@ -891,7 +1081,7 @@ export class Game {
     if (this.hitStop > 0) this.hitStop -= dt;
 
     // heavier weapons slow stamina recovery (§8.1)
-    p.regenFactor = staminaRegenFactor(this.inv.weapon);
+    p.regenFactor = staminaRegenFactor(this.inv.weapon) * this.heroK.staminaRegen;
     if (playing) {
       const look = this.input.consumeLook();
       const k = 0.0042 * settings.sensitivity;
@@ -927,6 +1117,8 @@ export class Game {
       this.updateDowned(dt);
       this.updateCampers(dt);
       this.updateHorror(dt);
+      this.updateAbilities(dt);
+      this.updateAlerts(dt);
       this.updateItemsInUse(dt);
       this.updateTips();
     }
@@ -982,7 +1174,7 @@ export class Game {
     if (this.flash > 0) {
       this.flash = Math.max(0, this.flash - dt * 4);
     }
-    this.hemi.intensity = 0.35 * this.hemiK + this.nv * 1.5 + this.flash * 2.5;
+    this.hemi.intensity = 0.35 * this.hemiK * this.heroK.ambient + this.nv * 1.5 + this.flash * 2.5;
     this.motes.update(simDt, this.camera.position);
     this.audio.update(dt);
     this.updateHud(dt);
@@ -1613,9 +1805,24 @@ export class Game {
       .slice(0, w.maxTargets);
     if (!targets.length) return;
     let killed = false;
-    const dmg = meleeDamage(kind, { heavy, weak }) * this.dmgBonus;
+    // combo: three hits in a row, each within 1.2 s, end in a finisher
+    this.combo++;
+    this.comboT = 1.2;
+    const finisher = this.combo >= 3;
+    if (finisher) this.combo = 0;
+    const base = meleeDamage(kind, { heavy, weak }) * this.dmgBonus * (finisher ? 1.5 : 1);
+    const knock = swingKnockback(kind, heavy) * this.heroK.knockback * (finisher ? 1.6 : 1);
     for (const { m } of targets) {
-      killed = this.monsters.damage(m, dmg, w.type, p.x, p.z, swingKnockback(kind, heavy)) || killed;
+      // backstab: an unaware monster hit from behind
+      const back = this.monsters.unaware(m) && Math.abs(angleTo(m, p.x, p.z)) > 1.75 && m.kind !== 'warden';
+      const dmg = base * (back ? this.heroK.backstab : 1);
+      const dead = this.monsters.damage(m, dmg, w.type, p.x, p.z, knock);
+      killed = dead || killed;
+      const top = m.height * 1.05;
+      if (back) this.floatAt(m.x, top + 0.35, m.z, 'BACKSTAB!', 'back', true);
+      else if (finisher) this.floatAt(m.x, top + 0.35, m.z, 'FINISHER', 'back');
+      this.floatAt(m.x, top, m.z, `${Math.round(m.lastDmg)}`, back || finisher || heavy ? 'crit' : '', back);
+      if (back) this.tip('backstab', 'Backstab! Monsters that have not noticed you take far more damage from behind. Crouch to sneak up.');
       if (w.burn && m.alive) this.monsters.ignite(m, w.burn.dps, w.burn.seconds);
       const color = kind === 'firestick' ? 0xff7a2a : 0xd8d0c0;
       this.particles.emit(m.x, m.height * 0.6, m.z, heavy ? 18 : 10, color, { speed: heavy ? 3.5 : 2.5, life: 0.5 });
@@ -1624,7 +1831,7 @@ export class Game {
     this.hitStop = heavy ? 0.09 : 0.05;
     this.shake = Math.max(this.shake, heavy ? 0.45 : 0.25);
     vibrate(heavy ? 60 : 30);
-    if (this.inv.wear()) {
+    if (this.rng.next() < this.heroK.wear && this.inv.wear()) {
       this.ui.toast(`Your ${w.name} broke!`);
       this.audio.hit(0, true);
     }
@@ -1648,7 +1855,7 @@ export class Game {
     }
     if (info?.drain) {
       p.stamina = Math.max(0, p.stamina - info.drain);
-      this.ui.hud.flashColor('#7a3aff', 0.35);
+      this.flashScreen('#7a3aff', 0.35);
       this.tip('curse', "The witch's curse drains your stamina. Rush her while she casts; she vanishes when you get close.");
     }
     if (info?.projectile === 'bolt') this.tip('archer', 'Archers show a red line before they shoot: step out of it, or raise a shield.');
@@ -1658,7 +1865,7 @@ export class Game {
   private jumpscare(m: Monster): void {
     if (this.state !== 'play') return;
     this.audio.stinger();
-    this.ui.hud.flashColor('#ffffff', 0.25);
+    this.flashScreen('#ffffff', 0.25);
     this.shake = Math.max(this.shake, 0.9);
     vibrate([60, 40, 160]);
     if (m.kind === 'spider') this.tip('spider', 'Cave spiders hide on the ceiling. Fire scares them, and they break easily.');
@@ -1668,6 +1875,11 @@ export class Game {
     const p = this.player;
     if (!p.alive || this.state !== 'play') return;
     if (p.invulnerable > 0 && !crush) return;
+    if (this.stoneT > 0 && !crush) {
+      this.floatAt(p.x - Math.sin(p.yaw) * 1.5, 1.6, p.z - Math.cos(p.yaw) * 1.5, 'IMMUNE', 'immune');
+      this.audio.hit(0, true);
+      return;
+    }
     if (!crush) {
       // Leather Vest and a raised Wooden Shield (§9.5): the shield only covers the front, and not mid-swing
       const shield = this.inv.shield;
@@ -1687,6 +1899,9 @@ export class Game {
     }
     if (!crush) amount *= this.heroK.taken;
     p.health -= amount;
+    this.sinceHurt = 0;
+    // Invincibility: a short safe window after each hit
+    if (!crush && this.heroK.hitGrace > 0) p.invulnerable = Math.max(p.invulnerable, 0.2 + this.heroK.hitGrace);
     this.ui.hud.damage(amount, from ? angleTo(p, from.x, from.z) : null);
     this.audio.hurt();
     this.shake = Math.max(this.shake, 0.5 + amount / 40);
@@ -2135,6 +2350,7 @@ export class Game {
   private explode(t: Thrown): void {
     this.removeThrown(t);
     this.audio.boom();
+    this.glowBoost = 1.2;
     this.flash = 1;
     const p = this.player;
     const dp = Math.hypot(p.x - t.x, p.z - t.z);
@@ -2673,7 +2889,6 @@ export class Game {
     this.cancelInput();
     const done = this.floorNo;
     this.xp(XP.floor + done * 20, 'floor cleared');
-    this.offered = [];
     this.meta.bump('floorsCleared');
     const fast = this.meta.records.fastestFloor;
     if (!fast || this.floorTime < fast) {
@@ -2798,6 +3013,8 @@ export class Game {
       else this.aimRelease();
     } else if (!down) return;
     else if (code === 'KeyE') this.interact();
+    else if (code === 'KeyQ' && down) this.dash();
+    else if (code === 'KeyV' && down) this.stoneSkin();
     else if (code === 'KeyX' || code === 'ControlLeft') this.toggleCrouch();
     else if (/^Digit[1-5]$/.test(code)) this.useSlot(Number(code.slice(-1)) - 1);
   }
@@ -2906,7 +3123,9 @@ export class Game {
     if (this.inv.weapon === 'firestick') v = VISION.firestick;
     else if (this.inv.torchLit) v = this.inv.torch >= 60 ? VISION.torch : VISION.embers + (VISION.torch - VISION.embers) * (this.inv.torch / 60);
     else if (this.inv.torch <= 0 && !this.inv.shield) v = VISION.dark + 0.5;
-    v += this.heroK.vision;
+    // Night Sight works best with no light in hand
+    const lit = this.inv.weapon === 'firestick' || this.inv.torchLit;
+    v += this.heroK.vision * (lit ? 0.5 : 1);
     // other lights nearby
     const p = this.player;
     for (let slot = 1; slot < this.lights.length; slot++) {
@@ -3045,10 +3264,26 @@ export class Game {
     this.statMs += elapsed;
     if (this.adaptive.update(elapsed, 1000 / cap, dt)) this.needsResize = true;
 
+    // strong devices: after 25 s of steady full-speed play at full resolution, try one level higher
+    if (settings.quality === 'auto' && this.state === 'play') {
+      const steady = elapsed < (1000 / cap) * 1.12 && this.adaptive.scale >= 1;
+      this.smoothFor = steady ? this.smoothFor + dt : Math.max(0, this.smoothFor - dt * 4);
+      const higher = raisePreset(this.preset.name);
+      const ceiling = settings.autoCeiling;
+      if (this.smoothFor > 25 && higher && (!ceiling || PRESET_ORDER.indexOf(higher) <= PRESET_ORDER.indexOf(ceiling))) {
+        this.smoothFor = 0;
+        settings.autoQuality = higher;
+        saveSettings();
+        this.applyPreset(higher);
+        this.ui.toast(`Your device runs smoothly: graphics raised to ${higher.toUpperCase()}`);
+      }
+    }
+
     if (settings.quality === 'auto' && this.adaptive.starvedFor >= 4) {
       const lower = lowerPreset(this.preset.name);
       this.adaptive.starvedFor = 0;
       if (lower) {
+        settings.autoCeiling = lower;
         settings.autoQuality = lower;
         saveSettings();
         this.applyPreset(lower);
@@ -3067,6 +3302,15 @@ export class Game {
       }
       this.statFrames = this.statTime = this.statMs = 0;
     }
+  }
+
+  /** Extra bloom for a moment (explosions, level up); fades by itself. */
+  private glowBoost = 0;
+
+  /** A full-screen colour flash: in the shader when the cinematic pass is on, else a page overlay. */
+  private flashScreen(color: string, strength: number): void {
+    if (this.post?.enabled) this.post.flash(new THREE.Color(color).getHex(), strength * 0.9);
+    else this.ui.hud.flashColor(color, strength);
   }
 
   /** Seconds spent on the current (or just finished) floor. */

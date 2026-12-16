@@ -5,9 +5,15 @@ import {
   ITEMS,
   killXp,
   MONSTERS,
+  MAX_RANK,
+  migrateHero,
   newHero,
-  perkChoices,
-  PERKS,
+  raiseBlock,
+  raiseSkill,
+  resetSkills,
+  SKILL_ORDER,
+  SKILLS,
+  skillRank,
   pickMob,
   rollMonsterSize,
   sizeStats,
@@ -92,41 +98,61 @@ describe('monster sizes', () => {
   });
 });
 
-describe('hero levels and perks', () => {
-  it('levels up and earns perk points', () => {
+describe('hero levels and skills', () => {
+  it('starts with one point, levels up and earns points (a bonus every 5th level)', () => {
     const h = newHero();
-    expect(h.level).toBe(1);
+    expect(h.points).toBe(1);
     const ups = gainXp(h, xpToNext(1) + xpToNext(2) + 5);
     expect(ups).toBe(2);
     expect(h.level).toBe(3);
-    expect(h.points).toBe(2);
+    expect(h.points).toBe(3);
     expect(h.xp).toBe(5);
+    let need = 0;
+    for (let l = 3; l < 5; l++) need += xpToNext(l);
+    gainXp(h, need - 5);
+    expect(h.level).toBe(5);
+    expect(h.points).toBe(3 + 1 + 2);
   });
 
-  it('levels and perks make the hero stronger', () => {
+  it('ranks need points and hero level, up to 5', () => {
+    const h = newHero();
+    expect(raiseSkill(h, 'agility')).toBe(true);
+    expect(skillRank(h, 'agility')).toBe(1);
+    expect(raiseBlock(h, 'agility')).toMatch(/level/);
+    h.level = 20;
+    h.points = 10;
+    for (let i = 0; i < 6; i++) raiseSkill(h, 'agility');
+    expect(skillRank(h, 'agility')).toBe(MAX_RANK);
+    expect(raiseBlock(h, 'agility')).toBe('Mastered');
+    expect(h.points).toBe(6);
+    expect(resetSkills(h)).toBe(5);
+    expect(h.points).toBe(11);
+  });
+
+  it('skills make the hero stronger and unlock Dash and Stone Skin', () => {
     const base = heroStats(newHero());
+    expect(base.dash).toBe(0);
+    expect(base.stoneSkin).toBeNull();
     const h = newHero();
-    gainXp(h, 2000);
-    h.perks.tough = 2;
-    h.perks.thick = 1;
+    h.level = 10;
+    for (const id of SKILL_ORDER) h.skills[id] = 3;
     const s = heroStats(h);
-    expect(s.maxHealth).toBeGreaterThan(base.maxHealth + 40);
-    expect(s.maxStamina).toBeGreaterThan(base.maxStamina);
+    expect(s.maxHealth).toBeGreaterThan(base.maxHealth + 30);
+    expect(s.maxStamina).toBeGreaterThan(base.maxStamina + 40);
     expect(s.damage).toBeGreaterThan(base.damage);
-    expect(s.taken).toBeLessThan(1);
+    expect(s.vision).toBeGreaterThan(3);
+    expect(s.dash).toBeGreaterThan(0);
+    expect(s.stoneSkin!.duration).toBeGreaterThan(3);
+    expect(s.noise).toBeLessThan(1);
+    expect(s.backstab).toBeGreaterThan(base.backstab);
+    for (const id of SKILL_ORDER) expect(SKILLS[id].rank(3).length).toBeGreaterThan(5);
   });
 
-  it('offers distinct perks that are not maxed out', () => {
-    const h = newHero();
-    h.points = 1;
-    h.perks.scavenger = PERKS.scavenger.max;
-    const r = rng(5);
-    for (let i = 0; i < 50; i++) {
-      const c = perkChoices(h, r);
-      expect(c.length).toBe(3);
-      expect(new Set(c).size).toBe(3);
-      expect(c).not.toContain('scavenger');
-    }
+  it('turns v0.3 perks into skill points', () => {
+    const h = migrateHero({ level: 4, xp: 10, points: 1, perks: { tough: 2, quiet: 1 } } as never);
+    expect(h.points).toBe(4);
+    expect(h.skills).toEqual({});
+    expect(migrateHero(undefined).level).toBe(1);
   });
 
   it('bigger and elite monsters are worth more XP', () => {

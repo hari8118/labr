@@ -23,7 +23,9 @@ const CONTROLS: Control[] = [
       ['low', 'Low'],
       ['medium', 'Medium'],
       ['high', 'High'],
+      ['ultra', 'Ultra (flagships, PCs)'],
     ],
+    note: 'Auto picks a level for this device and adjusts it while you play',
   },
   {
     key: 'fpsCap',
@@ -41,7 +43,7 @@ const CONTROLS: Control[] = [
   { key: 'invertY', label: 'Invert look up/down', kind: 'check' },
   { key: 'headBob', label: 'Head bob', kind: 'check' },
   { key: 'volume', label: 'Volume', kind: 'range', min: 0, max: 1, step: 0.05 },
-  { key: 'showStats', label: 'Show performance stats', kind: 'check' },
+  { key: 'showStats', label: 'Show FPS and performance stats', kind: 'check' },
   {
     key: 'mazeSize',
     label: 'Start on',

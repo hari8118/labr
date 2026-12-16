@@ -1,10 +1,12 @@
-export type PresetName = 'low' | 'medium' | 'high';
+export type PresetName = 'low' | 'medium' | 'high' | 'ultra';
 export type QualityChoice = 'auto' | PresetName;
 
 export interface Settings {
   quality: QualityChoice;
   /** What "auto" settled on for this device (saved after the first runs). */
   autoQuality?: PresetName;
+  /** Auto quality stepped down on this device once: never step up past this again. */
+  autoCeiling?: PresetName;
   fpsCap: 0 | 30 | 60; // 0 = preset default
   fov: number;
   sensitivity: number;
@@ -27,7 +29,7 @@ const DEFAULTS: Settings = {
   invertY: false,
   headBob: true,
   camera: 'fpp',
-  showStats: true,
+  showStats: false,
   brightness: 1,
   volume: 0.8,
   mazeSize: 'floor1',

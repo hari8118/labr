@@ -1,6 +1,6 @@
 # Build status vs. the plan
 
-Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.1 (the agreed plan plus the play-test changes) on 14 Dec 2026.
+Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the play-test changes) on 16 Dec 2026.
 ✅ done as planned · 🔶 done differently · ❌ not built yet · 📱 needs a test on the phone
 
 ## Play-test requests (14 Dec)
@@ -22,11 +22,21 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.1 (the agreed plan plus the 
 | Smarter monsters | ✅ call others when they spot you, flank (spread around you instead of queueing), flee uphill when hurt, ranged kiting, ceiling ambush, berserk, regeneration, summons |
 | A different labyrinth per level | ✅ six worlds with their own walls, light, fog, floating motes, monsters and extra items: Stone Catacombs, Skull Ossuary, Thorn Hedge (vines), Energy Fields, Frozen Crypt, Magma Forge |
 | Jumpscares and horror sound | ✅ spiders dropping from the ceiling (stinger, flash, shake, vibration), a phantom that appears in your light and vanishes, fake footsteps behind you, knocking in the walls, whispers, distant screams, chains, a drone that rises with danger |
-| Level up the character | ✅ XP from kills (more for big and elite monsters), runes, chests, shifts and floors; each level adds health, stamina and damage; a perk point per level for 10 perks chosen in the Rest Chamber |
+| Level up the character | ✅ XP from kills (more for big and elite monsters), runes, chests, shifts and floors; each level adds health, stamina and damage; a perk point per level for 10 perks chosen in the Rest Chamber (v0.4: replaced by 8 skills, see round 3) |
 | "Fire stick" stops glowing after the walls move | ✅ it was the hand torch burning out (3 min, the same moment as the first shift). Torch now burns 6 min, spare torches light themselves, wall torches can be taken, and wall torches relight after each shift |
 | Could not change from the fire stick / torch in hand by default | ✅ the torch has its own slot (tap to raise or lower it); tap your weapon to put it in the backpack, tap a backpack weapon to hold it |
 | More premium look, new icon | ✅ drawn icons for every item and button (no emoji), new app icon (carved labyrinth with a torch, gold rim) and splash screen shown while the app starts |
 | Rage monster / archer models | 🔶 built from the free KayKit characters (barbarian, skeleton rogue with crossbow); spider and rabbit are drawn in code |
+
+## Play-test requests, round 3 (16 Dec, v0.4)
+| Request | Status |
+|---|---|
+| Better graphics, using proper game libraries | ✅ `postprocessing` (bloom, colour grade per world, vignette, film grain, red hurt tint and low-health colour drain in one pass) and an animated fire shader for every flame; glowing eyes; brighter fire picked up by bloom (§20.2) |
+| Smoother UI and animations | ✅ GSAP for menus (spring in, buttons stagger), banners, damage numbers, toasts and level-up; health/stamina bars animate with transforms only, with a trailing chunk when you lose health |
+| Better FPS, for everyone and not just one phone | ✅ four tiers (Low, Medium, High, **Ultra**), auto-detect with GPU lists for budget phones, flagships and PCs, auto step down *and up*, smoothed frame time, partial buffer updates, FPS counter now off by default (Settings) · 📱 not yet measured on a real phone GPU |
+| Character development: raise stamina, strength, invincibility, night vision… | ✅ 8 skills × 5 ranks: Vitality, Stamina, Strength, Agility, Night Sight, Invincibility, Stealth, Survival. Spend points from the level badge at any time (§17.1) |
+| Better game logic | ✅ Dash (from Agility rank 1), Stone Skin (from Invincibility rank 1), backstabs on unaware monsters, 3-hit combos, ? / ! awareness markers over monsters |
+| Unity / Unreal / Meshy | 🔶 not used: Unity and Unreal mean rewriting the game in another engine and need their editor on a computer; Meshy needs a Meshy account. The three.js libraries above get most of the look with no rewrite |
 
 ## Phase 0: Setup & spikes
 | Item | Status |
