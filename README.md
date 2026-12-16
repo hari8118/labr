@@ -26,7 +26,9 @@ and what is missing: [STATUS.md](STATUS.md).
 |---|---|
 | Left thumb: floating joystick. Push past the ring to sprint | W A S D / arrows, Shift to sprint |
 | Right side: drag to look | Drag the mouse on the right half |
-| ⚔ button: tap to attack, hold 0.6 s for a heavy attack | Space or F (hold for heavy) |
+| ⚔ button: tap to attack, hold 0.6 s for a heavy attack | F (hold for heavy) |
+| JUMP button: jump over floor traps | Space |
+| NIGHT button: built-in night vision (drains while on, refills while off) | N |
 | 💣 / 🔥 button: hold to aim (drag to turn), release to throw, release on ✖ to cancel | G (hold, release) |
 | Blue action button (appears when there is something to do): pick up, swap weapon, place runes, descend | E |
 | Backpack slots: tap to use (medkit, goggles, chalk, compass…), hold to drop. Tap a grenade or flare to pick what the throw button throws | 1–5 |
@@ -35,7 +37,7 @@ and what is missing: [STATUS.md](STATUS.md).
 | Dash button (after you learn Agility): quick dodge, briefly untouchable | Q |
 | Stone Skin button (after you learn Invincibility): a few seconds of no damage | V |
 | **LV** badge (top left): open the Hero screen and spend skill points (pauses the game) | |
-| 🏃 button: sprint toggle · ⚙ settings and pause (also the Android Back button) | |
+| RUN button: tap to keep running · ⚙ settings and pause (also the Android Back button) | |
 | Minimap: tap for the full map, tap again to close | |
 
 ## How to play

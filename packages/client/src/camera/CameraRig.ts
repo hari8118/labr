@@ -64,7 +64,7 @@ export class CameraRig {
     const bobX = this.headBob ? Math.cos(p.bob) * 0.025 * moving : 0;
     const sin = Math.sin(p.yaw);
     const cos = Math.cos(p.yaw);
-    this.fppPos.set(p.x + cos * bobX, EYE_HEIGHT - p.eyeDrop + bobY, p.z - sin * bobX);
+    this.fppPos.set(p.x + cos * bobX, EYE_HEIGHT - p.eyeDrop + p.y + bobY, p.z - sin * bobX);
 
     // third person: pivot above the player, arm pointing back along the view direction
     const cp = Math.cos(p.pitch);
@@ -73,7 +73,7 @@ export class CameraRig {
     const pz = p.z;
     const desiredX = px - this.dir.x * TPP.back + cos * TPP.right * this.shoulder;
     const desiredZ = pz - this.dir.z * TPP.back - sin * TPP.right * this.shoulder;
-    const desiredY = TPP.height - p.eyeDrop * 0.6 - this.dir.y * TPP.back + 0.1;
+    const desiredY = TPP.height - p.eyeDrop * 0.6 + p.y * 0.6 - this.dir.y * TPP.back + 0.1;
     const hx = desiredX - px;
     const hz = desiredZ - pz;
     const hl = Math.hypot(hx, hz);

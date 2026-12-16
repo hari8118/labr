@@ -1,4 +1,5 @@
 import {
+  JUMP,
   CELL,
   CROUCH_EYE_DROP,
   CROUCH_SPEED,
@@ -52,7 +53,12 @@ export class Player {
   crouching = false;
   /** How far the eyes are lowered right now (eases in and out). */
   eyeDrop = 0;
+  /** Height of the feet above the floor while jumping, and vertical speed. */
+  y = 0;
+  vy = 0;
   onFootstep?: (sprinting: boolean) => void;
+  /** Feet back on the floor after a jump. */
+  onLand?: () => void;
   /** Most stamina you can have (grows with your level, §8.4). */
   staminaMax = STAMINA_MAX;
   /** Walking/running speed bonus from your level. */
@@ -119,6 +125,19 @@ export class Player {
     if (this.health < cap) this.health = Math.min(cap, this.health + n);
   }
 
+  get airborne(): boolean {
+    return this.y > 0.02 || this.vy > 0;
+  }
+
+  /** Jump if standing on the floor with enough stamina. Returns true if it worked. */
+  jump(speed: number, cost: number): boolean {
+    if (!this.alive || this.airborne || this.crouching || this.stamina < cost) return false;
+    this.vy = speed;
+    this.stamina -= cost;
+    this.restTimer = 0;
+    return true;
+  }
+
   update(dt: number, input: MoveInput, maze: Maze): void {
     let mx = input.x;
     let my = input.y;
@@ -160,7 +179,8 @@ export class Player {
     // forward = -Z rotated by yaw, right = +X rotated by yaw
     const tx = (-sin * my + cos * mx) * maxSpeed;
     const tz = (-cos * my - sin * mx) * maxSpeed;
-    const k = 1 - Math.exp(-dt * (moving ? (this.tired ? 7 : 12) : 16));
+    // in the air you keep your run-up speed: little steering
+    const k = 1 - Math.exp(-dt * (this.airborne ? 2.5 : moving ? (this.tired ? 7 : 12) : 16));
     this.vx += (tx - this.vx) * k;
     this.vz += (tz - this.vz) * k;
     // knockback is a short burst of velocity that dies out quickly
@@ -184,7 +204,15 @@ export class Player {
     this.z = pos.z;
     this.speed = realSpeed;
 
-    if (realSpeed > 0.3) {
+    if (this.airborne) {
+      this.vy -= JUMP.gravity * dt;
+      this.y += this.vy * dt;
+      if (this.y <= 0) {
+        this.y = 0;
+        this.vy = 0;
+        this.onLand?.();
+      }
+    } else if (realSpeed > 0.3) {
       this.bob += dt * realSpeed * 2.1;
       const s = Math.sign(Math.sin(this.bob));
       if (s !== this.lastStepSign) {

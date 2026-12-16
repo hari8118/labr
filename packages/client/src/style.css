@@ -1269,3 +1269,39 @@ body:has(.overlay.panel:not(.hidden)) #toast {
     display: block;
   }
 }
+
+/* ---------- v0.5: Run, Jump, Night vision ---------- */
+.hud-btn.labeled b {
+  position: absolute;
+  left: 50%;
+  bottom: calc(-13px * var(--u));
+  transform: translateX(-50%);
+  font: bold calc(8.5px * var(--u)) system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  color: rgba(232, 226, 212, 0.8);
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+  white-space: nowrap;
+}
+#btn-jump {
+  right: calc(184px * var(--u) + var(--safe-r));
+  bottom: calc(30px * var(--u));
+  width: calc(50px * var(--u));
+  height: calc(50px * var(--u));
+}
+#btn-nv {
+  overflow: visible;
+  right: calc(184px * var(--u) + var(--safe-r));
+  bottom: calc(170px * var(--u));
+  border-color: rgba(110, 255, 140, 0.55);
+}
+#btn-nv .cd {
+  overflow: hidden;
+}
+#btn-nv.on {
+  background: rgba(70, 255, 120, 0.3);
+  box-shadow: 0 0 12px rgba(80, 255, 130, 0.6);
+}
+#btn-nv.empty {
+  opacity: 0.45;
+}

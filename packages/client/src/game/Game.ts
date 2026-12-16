@@ -20,6 +20,8 @@ import {
   rollItem,
   trapCount,
   VISION,
+  JUMP,
+  NIGHT_EYES,
   WARDEN,
   type DamageType,
   type Difficulty,
@@ -173,8 +175,13 @@ interface FirePool {
   mesh: THREE.Object3D | null;
 }
 
-const TORCH_RADIUS = 10;
-const SCONCE_RADIUS = 9;
+const TORCH_RADIUS = 13;
+const SCONCE_RADIUS = 11;
+/**
+ * Light falloff (v0.5): gentler than physical (2) so a flame lights the corridor in front of
+ * you instead of a hot spot at your hand and black beyond it.
+ */
+const LIGHT_DECAY = 1.35;
 const FOG_COLOR = 0x040507;
 const SEEN_SHIFT_KEY = 'ld.seenShift';
 /** Physics step for thrown things: the aim preview uses the same one, so the arc is exact. */
@@ -347,6 +354,9 @@ export class Game {
   // items
   private selectedThrow: 'grenade' | 'flare' | null = null;
   private compassT = 0;
+  /** Built-in night vision: on/off and seconds of charge left. */
+  private nightEyesOn = false;
+  private nightEyes: number = NIGHT_EYES.seconds;
   private guideDist = new Int32Array(1);
   private guideKey = '';
   private traps!: Traps;
@@ -415,6 +425,11 @@ export class Game {
     this.scene.add(this.arc, this.arcRing);
 
     this.player.onFootstep = (sprint) => this.onFootstep(sprint);
+    this.player.onLand = () => {
+      this.audio.footstep(true, false);
+      this.makeNoise(PLAYER.noiseWalk);
+      this.rig.kick(-0.03);
+    };
     try {
       (JSON.parse(localStorage.getItem(TIPS_KEY) ?? '[]') as string[]).forEach((t) => this.tips.add(t));
     } catch {
@@ -482,7 +497,7 @@ export class Game {
     this.lights = [];
     for (let i = 0; i < p.lights; i++) {
       const torch = i === 0;
-      const l = new THREE.PointLight(torch ? 0xfff0e4 : 0xffe2cc, 0, torch ? TORCH_RADIUS : SCONCE_RADIUS, 2);
+      const l = new THREE.PointLight(torch ? 0xfff0e4 : 0xffe2cc, 0, torch ? TORCH_RADIUS : SCONCE_RADIUS, LIGHT_DECAY);
       this.lightGroup.add(l);
       this.lights.push(l);
     }
@@ -586,6 +601,9 @@ export class Game {
     this.inv.shieldSlot = this.inv.gogglesSlot = -1;
     this.checkpoint = this.inv.save();
     this.secondWind = true;
+    this.nightEyesOn = false;
+    this.nightEyes = NIGHT_EYES.seconds;
+    this.player.y = this.player.vy = 0;
     this.downed = 0;
     this.downView = 0;
     this.runesPlaced = 0;
@@ -1140,7 +1158,7 @@ export class Game {
       this.shake = Math.max(0, this.shake - dt * 2.2);
     }
     this.avatar.setWeapon(this.inv.weapon);
-    this.avatar.update(simDt, p.x, p.z, p.yaw, p.speed, p.sprinting, p.backwards, p.crouching);
+    this.avatar.update(simDt, p.x, p.z, p.yaw, p.speed, p.sprinting, p.backwards, p.crouching, p.y);
     const tpp = this.rig.blend > 0.5;
     this.avatar.root.visible = tpp && this.rig.armLength > 0.7;
     this.vm.setWeapon(this.inv.weapon);
@@ -1174,7 +1192,7 @@ export class Game {
     if (this.flash > 0) {
       this.flash = Math.max(0, this.flash - dt * 4);
     }
-    this.hemi.intensity = 0.35 * this.hemiK * this.heroK.ambient + this.nv * 1.5 + this.flash * 2.5;
+    this.hemi.intensity = 0.55 * this.hemiK * this.heroK.ambient + this.nv * 1.5 + this.flash * 2.5;
     this.motes.update(simDt, this.camera.position);
     this.audio.update(dt);
     this.updateHud(dt);
@@ -1639,7 +1657,8 @@ export class Game {
     const p = this.player;
     const actors = this.trapActors;
     actors.length = 0;
-    if (p.alive && this.state === 'play') actors.push({ x: p.x, z: p.z, key: p });
+    // in the air you sail over plates and vents
+    if (p.alive && this.state === 'play' && p.y < 0.3) actors.push({ x: p.x, z: p.z, key: p });
     for (const m of this.monsters.list) if (m.alive && m.state !== 'rise' && m.kind !== 'warden') actors.push({ x: m.x, z: m.z, key: m });
     this.traps.update(
       dt,
@@ -2796,6 +2815,15 @@ export class Game {
       } else if (g.charge < 10 && g.charge + dt >= 10) this.ui.toast('🥽 Goggle battery low');
     }
     if (this.compassT > 0) this.compassT = Math.max(0, this.compassT - dt);
+    // built-in night vision: drains while on (not while goggles do the job), refills while off
+    if (this.nightEyesOn && !g) {
+      this.nightEyes = Math.max(0, this.nightEyes - dt);
+      if (this.nightEyes <= 0) {
+        this.nightEyesOn = false;
+        this.ui.toast('Night vision drained: it refills while off');
+      }
+    } else if (!this.nightEyesOn) this.nightEyes = Math.min(NIGHT_EYES.seconds, this.nightEyes + dt * NIGHT_EYES.refill);
+    this.ui.hud.nightEyes(this.nightEyesOn, this.nightEyes / NIGHT_EYES.seconds, this.nightEyes >= NIGHT_EYES.minStart);
   }
 
   /** Hold a backpack slot: drop it. */
@@ -2843,6 +2871,36 @@ export class Game {
     this.inv.torchUp = !this.inv.torchUp;
     this.ui.toast(this.inv.torchUp ? '🕯 Torch raised' : 'Torch lowered: you see less, but monsters spot you from closer');
     this.audio.tick(false);
+  }
+
+  /** Jump (v0.5): over spike plates, dart plates and fire vents. Costs a little stamina. */
+  jump(): void {
+    const p = this.player;
+    if (this.state !== 'play' || this.downed > 0) return;
+    if (p.crouching) {
+      this.toggleCrouch();
+      return;
+    }
+    if (!p.airborne && p.stamina < JUMP.stamina) {
+      this.ui.toast('Too tired to jump');
+      return;
+    }
+    if (!p.jump(JUMP.speed, JUMP.stamina)) return;
+    this.avatar.jump((2 * JUMP.speed) / JUMP.gravity);
+    this.audio.whoosh(0, 0.35);
+    this.tip('jump', 'Jump over spike plates, dart plates and fire vents: traps cannot catch you in the air.');
+  }
+
+  /** Built-in night vision (v0.5): green sight in the dark on a charge that refills while off. */
+  toggleNightEyes(): void {
+    if (this.state !== 'play') return;
+    if (!this.nightEyesOn && this.nightEyes < NIGHT_EYES.minStart) {
+      this.ui.toast('Night vision is recharging');
+      return;
+    }
+    this.nightEyesOn = !this.nightEyesOn;
+    this.audio.tick(this.nightEyesOn);
+    if (this.nightEyesOn) this.tip('nighteyes', 'Night vision drains while on and refills while off. Goggles see farther.');
   }
 
   /** Crouch toggle (§8.1): slow, quiet, harder to spot. */
@@ -3005,7 +3063,9 @@ export class Game {
   }
 
   private onKey(code: string, down: boolean): void {
-    if (code === 'Space' || code === 'KeyF') {
+    if (code === 'Space') {
+      if (down) this.jump();
+    } else if (code === 'KeyF') {
       if (down) this.attackPress();
       else this.attackRelease();
     } else if (code === 'KeyG') {
@@ -3014,6 +3074,7 @@ export class Game {
     } else if (!down) return;
     else if (code === 'KeyE') this.interact();
     else if (code === 'KeyQ' && down) this.dash();
+    else if (code === 'KeyN') this.toggleNightEyes();
     else if (code === 'KeyV' && down) this.stoneSkin();
     else if (code === 'KeyX' || code === 'ControlLeft') this.toggleCrouch();
     else if (/^Digit[1-5]$/.test(code)) this.useSlot(Number(code.slice(-1)) - 1);
@@ -3119,9 +3180,9 @@ export class Game {
   private visionTarget(): number {
     if (this.state === 'title') return VISION.torch;
     if (this.inv.goggles) return VISION.goggles;
-    let v: number = VISION.dark;
-    if (this.inv.weapon === 'firestick') v = VISION.firestick;
-    else if (this.inv.torchLit) v = this.inv.torch >= 60 ? VISION.torch : VISION.embers + (VISION.torch - VISION.embers) * (this.inv.torch / 60);
+    let v: number = this.nightEyesOn ? VISION.nightEyes : VISION.dark;
+    if (this.inv.weapon === 'firestick') v = Math.max(v, VISION.firestick);
+    else if (this.inv.torchLit) v = Math.max(v, this.inv.torch >= 60 ? VISION.torch : VISION.embers + (VISION.torch - VISION.embers) * (this.inv.torch / 60));
     else if (this.inv.torch <= 0 && !this.inv.shield) v = VISION.dark + 0.5;
     // Night Sight works best with no light in hand
     const lit = this.inv.weapon === 'firestick' || this.inv.torchLit;
@@ -3143,10 +3204,12 @@ export class Game {
     const k = target > this.visionFar ? 3 : 1.2;
     this.visionFar += (target - this.visionFar) * Math.min(1, dt * k);
     const fog = this.scene.fog as THREE.Fog;
-    fog.far = Math.min(this.preset.viewDistance, this.visionFar);
+    // the fire stick lights 6 blocks around you on every quality level
+    const cap = this.inv.weapon === 'firestick' ? Math.max(this.preset.viewDistance, VISION.firestick) : this.preset.viewDistance;
+    fog.far = Math.min(cap, this.visionFar);
     fog.near = Math.min(fog.far * 0.3, 2.5);
     // night vision: green, bright ambient light, no colour
-    const nvOn = this.inv.goggles && this.state !== 'title' ? 1 : 0;
+    const nvOn = (this.inv.goggles || this.nightEyesOn) && this.state !== 'title' ? 1 : 0;
     this.nv += (nvOn - this.nv) * Math.min(1, dt * 5);
     fog.color.copy(DARK_FOG).lerp(NV_FOG, this.nv);
     (this.scene.background as THREE.Color).copy(fog.color);
@@ -3178,17 +3241,21 @@ export class Game {
     // the torch is dark while put away (shield raised, goggles on) and dim when low on fuel
     const strength = !this.inv.torchLit ? 0 : fuel < 60 ? 0.55 + 0.45 * (fuel / 60) : 1;
     const flicker = 0.88 + Math.sin(this.time * 9.3) * 0.06 + Math.sin(this.time * 23.1) * 0.04 + (Math.random() - 0.5) * 0.04;
-    torch.intensity = 6.5 * flicker * strength * this.gutterK();
+    torch.intensity = 3.6 * flicker * strength * this.gutterK();
     torch.distance = TORCH_RADIUS * (0.5 + 0.5 * strength);
     if (fuel <= 0 && !this.inv.shield && !this.inv.goggles) {
       // embers: a faint red glow
       torch.intensity = 0.8 * flicker;
       torch.distance = 3;
     }
+    torch.decay = LIGHT_DECAY;
+    torch.color.setHex(this.inv.weapon === 'firestick' ? 0xffc690 : 0xfff0e4);
     if (this.inv.weapon === 'firestick') {
-      // the burning stick lights a much wider area than the torch (play-test request)
-      torch.intensity = Math.max(torch.intensity, 9 * flicker);
-      torch.distance = Math.max(torch.distance, FIRE_STICK.light);
+      // the burning stick lights 6 blocks (24 m) around you (play-test request): a gentler falloff
+      // keeps the far end of that radius lit
+      torch.decay = 1;
+      torch.intensity = 5.5 * flicker;
+      torch.distance = FIRE_STICK.light;
     }
     const radius = Math.max(3, torch.distance);
     mask.setLight(0, torch.position.x, torch.position.z, radius, true, radius !== this.lightRadius0);
@@ -3212,7 +3279,7 @@ export class Game {
       l.position.set(pool.x, 0.7, pool.z);
       l.distance = pool.light;
       l.color.setHex(pool.kind === 'flare' ? 0xff5040 : 0xffd9bc);
-      l.intensity = (pool.kind === 'flare' ? 6 : 5) * flicker * Math.min(1, pool.t / 0.8);
+      l.intensity = (pool.kind === 'flare' ? 3.6 : 3) * flicker * Math.min(1, pool.t / 0.8);
       mask.setLight(poolSlot, pool.x, pool.z, pool.light, true);
     }
 
@@ -3244,7 +3311,7 @@ export class Game {
       }
       for (let slot = 1; slot < this.lights.length; slot++) {
         if (slot === this.poolSlot) continue;
-        this.lightTarget[slot] = this.slotSconce[slot] === -1 ? 0 : 5;
+        this.lightTarget[slot] = this.slotSconce[slot] === -1 ? 0 : 3;
         const sc = this.slotSconce[slot];
         if (sc === -1) mask.setLight(slot, 0, 0, 0, false);
         else mask.setLight(slot, view.sconces[sc].flame.x, view.sconces[sc].flame.z, SCONCE_RADIUS, true, true);

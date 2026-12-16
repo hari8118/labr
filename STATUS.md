@@ -1,6 +1,6 @@
 # Build status vs. the plan
 
-Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the play-test changes) on 16 Dec 2026.
+Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the play-test changes) on 16 Dec 2026 (v0.5).
 ✅ done as planned · 🔶 done differently · ❌ not built yet · 📱 needs a test on the phone
 
 ## Play-test requests (14 Dec)
@@ -37,6 +37,20 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the 
 | Character development: raise stamina, strength, invincibility, night vision… | ✅ 8 skills × 5 ranks: Vitality, Stamina, Strength, Agility, Night Sight, Invincibility, Stealth, Survival. Spend points from the level badge at any time (§17.1) |
 | Better game logic | ✅ Dash (from Agility rank 1), Stone Skin (from Invincibility rank 1), backstabs on unaware monsters, 3-hit combos, ? / ! awareness markers over monsters |
 | Unity / Unreal / Meshy | 🔶 not used: Unity and Unreal mean rewriting the game in another engine and need their editor on a computer; Meshy needs a Meshy account. The three.js libraries above get most of the look with no rewrite |
+
+## Play-test requests, round 4 (16 Dec, v0.5)
+| Request | Status |
+|---|---|
+| Better graphics | ✅ baked contact shading from the maze grid (floors and ceilings darken toward walls, walls toward the floor and into corners) on every quality level at no extra render cost; damp, shinier floors and walls (catacombs, frost); softer light falloff so a flame lights the corridor ahead instead of a hot spot; brighter floor and magma rock |
+| Night vision by default | ✅ every hero has it: NIGHT button (or N), sees 13 m in green, 60 s charge that refills at half speed while off. Goggles still see farther (18 m) |
+| Able to run | ✅ RUN button (labelled; tap to keep running) and the joystick starts running sooner when pushed past the ring |
+| Jump | ✅ JUMP button (or Space; attack moved to F on keyboard): 0.7 m, 8 stamina, clears spike plates, dart plates and fire vents |
+| Fire stick lights 6 blocks around you | ✅ 24 m radius light and sight on every quality level, warmer colour, gentler falloff |
+| Switch to Unity / Unreal | 🔶 not done yet: see "Engine choice" below |
+
+### Engine choice (Unity / Unreal)
+- **Unreal:** too heavy for budget phones like the M21 (Mali-G72 MP3); worse for "runs on most devices", not better.
+- **Unity (URP):** would run faster and look better on Android than a WebView game, but it is a full rewrite in C#. It cannot be built or tested in this cloud session (no Unity editor, Unity's servers are not reachable, and a Unity account licence is needed). It could be built by GitHub Actions (GameCI) once the GitHub repository works and a Unity licence is added as a secret, or on the user's PC.
 
 ## Phase 0: Setup & spikes
 | Item | Status |

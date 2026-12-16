@@ -103,9 +103,16 @@ export class PlayerAvatar {
     this.avatar.play('idle', { fade: 0.2 });
   }
 
-  update(dt: number, x: number, z: number, yaw: number, speed: number, sprinting: boolean, backwards: boolean, crouching = false): void {
+  /** A jump: the leap clip, held for the time in the air. */
+  jump(seconds: number): void {
+    if (this.dead) return;
+    this.avatar.play('leap', { once: true, fade: 0.06, restart: true, timeScale: Math.max(0.8, this.avatar.duration('leap') / seconds) });
+    this.lock = seconds;
+  }
+
+  update(dt: number, x: number, z: number, yaw: number, speed: number, sprinting: boolean, backwards: boolean, crouching = false, y = 0): void {
     const r = this.avatar.root;
-    r.position.set(x, 0, z);
+    r.position.set(x, y, z);
     r.rotation.y = yaw + Math.PI; // KayKit faces +Z
     if (!this.dead) {
       if (this.lock > 0) this.lock -= dt;

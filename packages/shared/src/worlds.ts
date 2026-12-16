@@ -30,11 +30,14 @@ export interface WorldDef {
   guard: MonsterKind;
   /** Items this world gives more of (spawn weight multipliers). */
   items: Partial<Record<ItemKind, number>>;
+  /** Damp or icy surfaces: shinier floors and walls. */
+  wet?: boolean;
 }
 
 export const WORLDS: Record<WorldId, WorldDef> = {
   catacombs: {
     id: 'catacombs',
+    wet: true,
     items: { bat: 1.3, torch: 1.2 },
     name: 'The Stone Catacombs',
     tagline: 'Grey mountain stone, old bones, older dark.',
@@ -95,6 +98,7 @@ export const WORLDS: Record<WorldId, WorldDef> = {
   },
   frost: {
     id: 'frost',
+    wet: true,
     items: { torch: 1.8, flint: 2, firestick: 1.5 },
     name: 'The Frozen Crypt',
     tagline: 'Ice and frost. The dead keep well here.',

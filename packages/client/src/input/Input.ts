@@ -81,7 +81,8 @@ export class Input {
       const k = d > this.R ? this.R / d : 1;
       this.moveX = (dx * k) / this.R;
       this.moveY = (-dy * k) / this.R;
-      this.joySprint = d > this.R * 1.3 && this.moveY > 0.5;
+      // push a little past the ring to run (easier than before)
+      this.joySprint = d > this.R * 1.12 && this.moveY > 0.35;
       this.setKnob(dx * k, dy * k);
       this.joyBase.classList.toggle('sprint', this.joySprint);
     } else if (e.pointerId === this.lookId) {

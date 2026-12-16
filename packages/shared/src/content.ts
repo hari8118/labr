@@ -192,7 +192,8 @@ export const THROW = { aimAssistDeg: 10, aimAssistRange: 16 } as const;
  * Fire Stick (§9.2): a big light in the hand (14 m: the player asked for it to light much farther
  * than the torch); thrown once it leaves a burning pool for 5 s.
  */
-export const FIRE_STICK = { light: 14, pool: { radius: 1.7, seconds: 5, light: 7 } } as const;
+/** Fire Stick: lights 6 blocks (24 m) around you (v0.5 play-test request). */
+export const FIRE_STICK = { light: 24, pool: { radius: 1.7, seconds: 5, light: 7 } } as const;
 /** Flare (§9.3): thrown, burns red for 30 s and lights 10 m around it. */
 export const FLARE = { seconds: 30, light: 10 } as const;
 
@@ -200,7 +201,14 @@ export const FLARE = { seconds: 30, light: 10 } as const;
  * How far you can see (meters): beyond this the darkness swallows everything. It depends on what
  * lights your way: nothing, a dying torch, a torch, the fire stick, or night goggles.
  */
-export const VISION = { dark: 3.5, embers: 4.5, torch: 9, firestick: 14, goggles: 18 } as const;
+export const VISION = { dark: 3.5, embers: 4.5, torch: 9, firestick: 24, goggles: 18, nightEyes: 13 } as const;
+/**
+ * Built-in night vision (v0.5 play-test request): every hero has it. It runs on a charge that
+ * drains while it is on and refills while it is off. Goggles see farther and last longer.
+ */
+export const NIGHT_EYES = { seconds: 60, refill: 0.5, minStart: 8 } as const;
+/** Jump (v0.5): clears floor traps (spike and dart plates, fire vents) and low obstacles. */
+export const JUMP = { speed: 4.9, gravity: 15, stamina: 8 } as const;
 
 /** Night Goggles: green night vision, the torch is put away while they are on (monsters see you less). */
 export const GOGGLES = { battery: 90 } as const;

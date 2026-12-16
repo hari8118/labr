@@ -539,6 +539,8 @@ function boot(): void {
 
   tap($('btn-crouch'), () => game.toggleCrouch());
   tap($('btn-dash'), () => game.dash());
+  tap($('btn-jump'), () => game.jump());
+  tap($('btn-nv'), () => game.toggleNightEyes());
   tap($('btn-stone'), () => game.stoneSkin());
 
   // backpack slots: tap to use, hold to drop (slots added by a Satchel are wired when they appear)

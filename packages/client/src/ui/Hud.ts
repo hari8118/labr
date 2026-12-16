@@ -129,6 +129,17 @@ export class Hud {
     this.set('nv', `${on}`, () => this.nv.classList.toggle('on', on));
   }
 
+  /** Built-in night vision button: lit while on, a ring showing the charge. */
+  nightEyes(on: boolean, charge: number, ready: boolean): void {
+    const deg = Math.round((1 - Math.max(0, Math.min(1, charge))) * 72) * 5;
+    this.set('nightEyes', `${on}|${deg}|${ready}`, () => {
+      const el = document.getElementById('btn-nv')!;
+      el.classList.toggle('on', on);
+      el.classList.toggle('empty', !on && !ready);
+      el.style.setProperty('--cd', `${deg}deg`);
+    });
+  }
+
   crouch(on: boolean): void {
     this.set('crouch', `${on}`, () => this.crouchBtn.classList.toggle('on', on));
   }

@@ -87,8 +87,8 @@ export class MazeView {
     this.maze = m;
     this.vSlot = new Int32Array((m.w + 1) * m.h).fill(-1);
     this.hSlot = new Int32Array((m.h + 1) * m.w).fill(-1);
-    const wallMat = surfaceMaterial(preset, tex.wall);
-    patchMazeMaterial(wallMat, mask, { rise: { height: WALL_H }, worldUvTile: TILE });
+    const wallMat = surfaceMaterial(preset, tex.wall, 0xffffff, { roughness: world.wet ? 0.6 : 0.8 });
+    patchMazeMaterial(wallMat, mask, { rise: { height: WALL_H }, worldUvTile: TILE, ao: true });
     this.disposables.push(wallMat);
 
     // --- walls, grouped into chunks so far chunks are skipped ---
@@ -181,15 +181,16 @@ export class MazeView {
       s.normalMap?.repeat.set(m.w, m.h);
       s.emissiveMap?.repeat.set(m.w, m.h);
     }
-    const floorMat = surfaceMaterial(preset, tex.floor);
-    patchMazeMaterial(floorMat, mask);
+    // damp stone floors catch the torchlight
+    const floorMat = surfaceMaterial(preset, tex.floor, 0xffffff, { roughness: world.wet ? 0.35 : 0.55 });
+    patchMazeMaterial(floorMat, mask, { ao: true });
     const floorGeo = new THREE.PlaneGeometry(sizeX, sizeZ);
     floorGeo.rotateX(-Math.PI / 2);
     floorGeo.translate(sizeX / 2, 0, sizeZ / 2);
     this.group.add(new THREE.Mesh(floorGeo, floorMat));
 
     const ceilMat = surfaceMaterial(preset, tex.ceiling, 0xbbbbbb);
-    patchMazeMaterial(ceilMat, mask);
+    patchMazeMaterial(ceilMat, mask, { ao: true });
     const ceilGeo = new THREE.PlaneGeometry(sizeX, sizeZ);
     ceilGeo.rotateX(Math.PI / 2);
     ceilGeo.translate(sizeX / 2, WALL_H, sizeZ / 2);

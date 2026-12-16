@@ -593,7 +593,7 @@ function iceWall(size: number, rng: Rng, floor = false): Layer {
 
 /** The Magma Forge (§6): black basalt with cracks of glowing lava (the cracks glow on their own). */
 function magmaWall(size: number, rng: Rng, floor = false): Layer {
-  const s = stoneBlocks(size, rng, { rows: floor ? 3 : 5, base: [42, 38, 36], spread: 0.35, moss: 0, irregular: true, cracks: 4 });
+  const s = stoneBlocks(size, rng, { rows: floor ? 3 : 5, base: [74, 64, 58], spread: 0.35, moss: 0, irregular: true, cracks: 4 });
   const ctx = s.color.getContext('2d')!;
   const [glow, gctx] = canvas(size);
   gctx.fillStyle = '#000';
@@ -672,8 +672,8 @@ export function createWorldTextures(world: WorldId, size: number, normalMaps: bo
     default:
       // grey mountain stone: neutral, so the warm torchlight does not turn it yellow
       wall = stoneBlocks(size, rng, { rows: 5, base: [104, 106, 109], spread: 0.32, moss: 0.12, irregular: true, cracks: 10 });
-      floor = stoneBlocks(size, rng, { rows: 3, base: [76, 77, 79], spread: 0.28, moss: 0.04, irregular: true, cracks: 6 });
-      ceil = stoneBlocks(size, rng, { rows: 4, base: [50, 51, 54], spread: 0.3, moss: 0.03, irregular: true, cracks: 4 });
+      floor = stoneBlocks(size, rng, { rows: 3, base: [98, 98, 100], spread: 0.28, moss: 0.04, irregular: true, cracks: 6 });
+      ceil = stoneBlocks(size, rng, { rows: 4, base: [62, 63, 66], spread: 0.3, moss: 0.03, irregular: true, cracks: 4 });
   }
   const surf = (s: Layer, strength: number): SurfaceTextures => ({
     map: toTexture(s.color, true, anisotropy),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CELL,
   armorDamage,
   bfs,
   DIFFICULTY,
@@ -137,7 +138,10 @@ describe('light and armor', () => {
     expect(VISION.firestick).toBeGreaterThan(VISION.torch * 1.4);
     expect(FIRE_STICK.light).toBe(VISION.firestick);
     expect(VISION.dark).toBeLessThan(VISION.torch / 2);
-    expect(VISION.goggles).toBeGreaterThan(VISION.firestick);
+    // v0.5: the fire stick lights 6 blocks around you; goggles beat the built-in night vision
+    expect(FIRE_STICK.light).toBe(6 * CELL);
+    expect(VISION.goggles).toBeGreaterThan(VISION.nightEyes);
+    expect(VISION.nightEyes).toBeGreaterThan(VISION.torch);
   });
 
   it('a vest takes 20% off, a raised shield blocks 70% from the front only', () => {
