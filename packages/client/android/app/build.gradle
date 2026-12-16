@@ -13,9 +13,10 @@ android {
     defaultConfig {
         applicationId "com.labyrinthdungeon.game"
         minSdkVersion rootProject.ext.minSdkVersion
-        // CI passes the GitHub run number so every build can be installed over the previous one
+        // CI passes the GitHub run number so every build can be installed over the previous one.
+        // +100 keeps it above the sideloaded "lite" builds (versionCode 1-99).
         def buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-        versionCode buildNumber
+        versionCode 100 + buildNumber
         versionName "0.6.${buildNumber}"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
