@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { Game } from './game/Game';
+import { Coop } from './game/Coop';
 import { Input } from './input/Input';
 import { Ambience } from './audio/Ambience';
 import { VoiceTest } from './audio/VoiceTest';
@@ -10,7 +11,7 @@ import { deviceInfo, guessPreset } from './render/presets';
 import { saveSettings, settings, type PresetName } from './settings';
 import { DIFFICULTY, ITEMS, KITS, LORE, type Difficulty, type KitName } from '@ld/shared';
 import type { RunStats } from './game/Meta';
-import { MAX_RANK, rankLevel, raiseBlock, SKILL_ORDER, SKILLS, xpToNext, type SkillId } from '@ld/shared';
+import { KILL_SHARDS, MAX_RANK, rankLevel, raiseBlock, SKILL_ORDER, SKILLS, xpToNext, type SkillId } from '@ld/shared';
 import { animateOverlay, bump, gsap, toastIn } from './ui/anim';
 import { icon } from './ui/icons';
 
@@ -110,6 +111,7 @@ function boot(): void {
       onRest: (next) => showRest(next),
       onVictory: (stats) => showVictory(stats),
       setFade: (on) => $('fade').classList.toggle('on', on),
+      coopEvent: (e) => onCoopEvent(e),
     },
     info.gpu,
   );
@@ -124,6 +126,7 @@ function boot(): void {
     .load((done, total) => ($('tap').textContent = `Loading… ${Math.round((done / total) * 100)}%`))
     .then(() => {
       ready = true;
+      game.attachCoop(coop);
       $('tap').classList.add('hidden');
       $('menu').classList.remove('hidden');
       refreshMenu();
@@ -133,7 +136,7 @@ function boot(): void {
       console.error(e);
     });
 
-  const panels = ['newrun', 'how', 'records', 'rest', 'victory', 'dead'];
+  const panels = ['newrun', 'how', 'records', 'rest', 'victory', 'dead', 'coop'];
   const show = (id: string, on = true) => {
     const el = $(id);
     if (el.classList.contains('overlay')) animateOverlay(el, on);
@@ -322,7 +325,7 @@ function boot(): void {
     ($('hero-xp-fill') as HTMLElement).style.transform = `scaleX(${Math.min(1, h.xp / xpToNext(h.level)).toFixed(3)})`;
     $('hero-points').innerHTML = h.points
       ? `<b>${h.points}</b> skill point${h.points > 1 ? 's' : ''} to spend`
-      : `Next point in ${xpToNext(h.level) - Math.floor(h.xp)} XP`;
+      : `Next point in ${xpToNext(h.level) - Math.floor(h.xp)} XP, or ${KILL_SHARDS - (h.shards ?? 0)} kill shards`;
     $('hero-points').classList.toggle('has', h.points > 0);
     const box = $('skill-list');
     box.innerHTML = '';
@@ -387,10 +390,12 @@ function boot(): void {
     $('rest-hero').innerHTML = `${icon('star')} Hero skills · Level ${game.hero.level}${n ? ` · <b>${n} point${n > 1 ? 's' : ''}</b>` : ''}`;
     $('rest-hero').classList.toggle('primary', n > 0);
   };
-  $('level').addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    openHero('game');
-  });
+  for (const id of ['level', 'hero-btn']) {
+    $(id).addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      openHero('game');
+    });
+  }
   $('hero-close').onclick = closeHero;
   $('hero-reset').onclick = () => {
     const n = game.resetSkills();
@@ -413,6 +418,11 @@ function boot(): void {
       `Next: Floor ${next}${next > 6 ? ' (Endless)' : ''}. Your run is saved here.`;
     buildShrine();
     refreshRestHero();
+    // co-op: the host leads everyone to the next floor
+    const guest = game.isGuest;
+    ($('rest-go') as HTMLButtonElement).disabled = guest;
+    $('rest-go').textContent = guest ? 'Waiting for the host…' : game.isHost ? 'Lead the team down' : 'Go deeper';
+    if (game.inCoop) $('rest-info').textContent = $('rest-info').textContent!.replace(' Your run is saved here.', '');
     show('rest');
   };
   $('shrine-offer').onclick = () => {
@@ -424,6 +434,7 @@ function boot(): void {
     buildShrine();
   };
   $('rest-go').onclick = () => {
+    if (game.isGuest) return;
     show('rest', false);
     game.leaveRest(restNext);
     input.enabled = true;
@@ -436,6 +447,7 @@ function boot(): void {
     statRows($('victory-stats'), runRows(stats, game.hero.level));
     show('victory');
   };
+  $('v-endless').classList.toggle('hidden', false);
   $('v-menu').onclick = () => {
     show('victory', false);
     $('fade').classList.remove('on');
@@ -459,7 +471,11 @@ function boot(): void {
       : `Try Floor ${info.floor} again with a new layout and the items you had when you entered it.` +
         (info.retries > 0 ? ` Retries left after this one: ${info.retries - 1}.` : '');
     statRows($('dead-stats'), over ? runRows(info.stats, game.hero.level) : []);
-    show('btn-retry', !over);
+    const guest = game.isGuest;
+    show('btn-retry', !over && !guest);
+    show('dead-wait', !over && guest);
+    $('btn-menu').textContent = game.inCoop ? 'Leave co-op' : 'Main menu';
+    if (game.inCoop && !over) $('dead-title').textContent = 'The whole team has fallen';
     show('dead');
   };
 
@@ -540,7 +556,6 @@ function boot(): void {
   tap($('btn-crouch'), () => game.toggleCrouch());
   tap($('btn-dash'), () => game.dash());
   tap($('btn-jump'), () => game.jump());
-  tap($('btn-nv'), () => game.toggleNightEyes());
   tap($('btn-stone'), () => game.stoneSkin());
 
   // backpack slots: tap to use, hold to drop (slots added by a Satchel are wired when they appear)
@@ -576,6 +591,8 @@ function boot(): void {
     input.enabled = true;
   };
   const toTitle = () => {
+    if (coop.net.active) coop.leaveGame();
+    coopHud(false);
     showHud(false);
     input.enabled = false;
     input.reset();
@@ -590,9 +607,212 @@ function boot(): void {
     refreshMenu();
   };
   $('btn-menu').onclick = () => {
-    game.abandonAfterDeath();
+    if (!game.inCoop) game.abandonAfterDeath();
     toTitle();
   };
+
+  // ----- co-op (v0.6, §12) -----
+  const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  let lobbyDiff: Difficulty = pickDiff;
+  const coopStatus = (text: string, bad = false) => {
+    $('coop-status').textContent = text;
+    $('coop-status').classList.toggle('bad', bad);
+  };
+  const chatLog = $('chat-log');
+  const addChat = (from: string, text: string, kind: 'chat' | 'ping' | 'info' = 'chat') => {
+    const d = document.createElement('div');
+    d.className = kind;
+    d.innerHTML = from ? `<b>${esc(from)}:</b> ${esc(text)}` : esc(text);
+    chatLog.appendChild(d);
+    while (chatLog.children.length > 6) chatLog.firstElementChild!.remove();
+    window.setTimeout(() => d.classList.add('old'), 9000);
+    window.setTimeout(() => d.remove(), 10000);
+    if (from && from !== coop.name && $('chat-bar').classList.contains('hidden')) $('btn-chat').classList.add('unread');
+    if (from && from !== coop.name) ambience.pickup();
+  };
+  const coop = new Coop({
+    roster: (list) => {
+      const ul = $('coop-players');
+      ul.innerHTML = '';
+      for (const r of list) {
+        const li = document.createElement('li');
+        li.innerHTML = `${esc(r.name)}<small>${[r.host ? 'host' : '', r.you ? 'you' : ''].filter(Boolean).join(' · ')}</small>`;
+        ul.appendChild(li);
+      }
+      const host = coop.role === 'host';
+      show('coop-go', host);
+      ($('coop-go') as HTMLButtonElement).disabled = list.length < 2;
+      $('coop-go').textContent = list.length < 2 ? 'Waiting for players…' : `Start with ${list.length} players`;
+      if (!host) coopStatus('Connected. Waiting for the host to start…');
+    },
+    chat: (from, text, kind) => addChat(from, text, kind),
+    closed: (why) => {
+      toast(why);
+      if (isOpen('coop')) {
+        coopStatus(why, true);
+        lobbyMode(false);
+      } else if (game.state !== 'title') toTitle();
+    },
+    voice: (on, talking) => {
+      $('btn-mic').classList.toggle('on', on);
+      talkers = talking;
+    },
+  });
+  let talkers: string[] = [];
+  const lobbyMode = (inRoom: boolean) => {
+    show('coop-start-box', !inRoom);
+    show('coop-room', inRoom);
+    if (!inRoom) show('coop-go', false);
+  };
+  const buildLobbyDiff = () => {
+    const box = $('coop-diff');
+    box.innerHTML = '';
+    (Object.keys(DIFFICULTY) as Difficulty[]).forEach((d) => {
+      const b = document.createElement('button');
+      b.textContent = DIFFICULTY[d].name;
+      b.classList.toggle('sel', d === lobbyDiff);
+      b.onclick = () => {
+        lobbyDiff = d;
+        buildLobbyDiff();
+      };
+      box.appendChild(b);
+    });
+  };
+  const nameInput = $<HTMLInputElement>('coop-name');
+  const myName = () => {
+    const n = nameInput.value.trim().slice(0, 16) || 'Hero';
+    try {
+      localStorage.setItem('ld.name', n);
+    } catch {
+      /* ignore */
+    }
+    return n;
+  };
+  $('m-coop').onclick = () => {
+    if (!ready) return;
+    try {
+      nameInput.value = localStorage.getItem('ld.name') ?? `Hero${Math.floor(Math.random() * 90 + 10)}`;
+    } catch {
+      nameInput.value = 'Hero';
+    }
+    lobbyMode(coop.net.active);
+    coopStatus('');
+    buildLobbyDiff();
+    show('coop');
+  };
+  $('coop-host').onclick = async () => {
+    coopStatus('Opening a room…');
+    try {
+      const code = await coop.host(myName());
+      $('coop-code-show').textContent = code;
+      $('coop-room-hint').textContent = 'Tell your friends this code. They tap Co-op, then Join.';
+      show('coop-host-only', true);
+      lobbyMode(true);
+      coopStatus('Waiting for players to join…');
+    } catch (e) {
+      coopStatus((e as Error).message, true);
+    }
+  };
+  $('coop-join').onclick = async () => {
+    const code = $<HTMLInputElement>('coop-code').value.trim().toUpperCase();
+    if (code.length !== 5) {
+      coopStatus('Room codes have 5 letters', true);
+      return;
+    }
+    coopStatus('Joining…');
+    try {
+      await coop.join(code, myName());
+      $('coop-code-show').textContent = code;
+      $('coop-room-hint').textContent = 'The host picks the difficulty and starts the game.';
+      show('coop-host-only', false);
+      lobbyMode(true);
+      coopStatus('Connected. Waiting for the host to start…');
+    } catch (e) {
+      coopStatus((e as Error).message, true);
+    }
+  };
+  $('coop-back').onclick = () => {
+    if (coop.net.active) coop.leaveGame();
+    show('coop', false);
+  };
+  $('coop-go').onclick = () => {
+    if (coop.role !== 'host') return;
+    goFullscreen();
+    ambience.start(settings.volume);
+    coop.start(lobbyDiff, pickKit);
+  };
+  const coopHud = (on: boolean) => {
+    document.querySelectorAll<HTMLElement>('.coop-only').forEach((el) => el.classList.toggle('hidden', !on));
+    show('team', on);
+    show('chat-log', on);
+    if (!on) show('chat-bar', false);
+  };
+  const onCoopEvent = (e: 'start' | 'floor' | 'wipe' | 'end') => {
+    switch (e) {
+      case 'start':
+        goFullscreen();
+        ambience.start(settings.volume);
+        panels.forEach((id) => show(id, false));
+        show('title', false);
+        showHud(true);
+        coopHud(true);
+        input.enabled = true;
+        hud.showBanner('FLOOR 1 · CO-OP', 'Find 3 Rune Stones together. When the bell tolls, stand on a blue sigil.', 4.5);
+        addChat('', `${coop.count} players in the labyrinth. Tap 💬 to talk, 🎤 for voice.`, 'info');
+        break;
+      case 'floor':
+        show('rest', false);
+        show('dead', false);
+        $('fade').classList.remove('on');
+        input.enabled = true;
+        break;
+      case 'wipe':
+        addChat('', 'The whole team has fallen.', 'info');
+        break;
+      case 'end':
+        toTitle();
+        break;
+    }
+  };
+  // the team list: names, health, who is down or talking
+  window.setInterval(() => {
+    if (!game.inCoop) return;
+    const box = $('team');
+    const rows: string[] = [];
+    for (const m of coop.mates.values()) {
+      const cls = m.dead ? 'dead' : m.down ? 'down' : '';
+      const talk = talkers.includes(m.name) ? ' talk' : '';
+      const pct = m.dead ? 0 : Math.max(0, Math.min(100, (m.hp / Math.max(1, m.max)) * 100));
+      rows.push(`<div class="mate ${cls}${talk}"><span>${esc(m.name)}${m.down && !m.dead ? ' ✚' : ''}</span><div class="hpb"><i style="width:${pct}%"></i></div></div>`);
+    }
+    box.innerHTML = rows.join('');
+  }, 250);
+  tap($('btn-chat'), () => {
+    const bar = $('chat-bar');
+    const open = bar.classList.contains('hidden');
+    show('chat-bar', open);
+    $('btn-chat').classList.remove('unread');
+    input.reset();
+    if (open) window.setTimeout(() => $('chat-input').focus(), 50);
+  });
+  $('chat-bar').addEventListener('pointerdown', (e) => e.stopPropagation());
+  $('chat-chips').querySelectorAll('button').forEach((b) => {
+    b.onclick = () => {
+      coop.say(b.textContent ?? '', 'ping');
+      show('chat-bar', false);
+    };
+  });
+  $('chat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const inp = $<HTMLInputElement>('chat-input');
+    coop.say(inp.value);
+    inp.value = '';
+    inp.blur();
+    show('chat-bar', false);
+  });
+  tap($('btn-mic'), () => {
+    coop.toggleVoice().catch(() => toast('The microphone is blocked. Allow it in your phone settings to use voice chat.'));
+  });
 
   // ----- settings -----
   let before: Game['state'] = 'play';
@@ -611,7 +831,7 @@ function boot(): void {
     disarmLeave();
     const inRun = game.state !== 'title';
     show('btn-leave', inRun);
-    show('btn-newmaze', inRun && game.retries !== 0);
+    show('btn-newmaze', inRun && game.retries !== 0 && !game.isGuest);
     $('btn-close').textContent = inRun ? 'Resume' : 'Close';
     $('settings').classList.remove('hidden');
     input.enabled = false;
@@ -632,7 +852,7 @@ function boot(): void {
   leaveBtn.onclick = () => {
     if (!leaveArmed) {
       leaveArmed = true;
-      leaveBtn.textContent = 'Tap again: leave (saved at floor start)';
+      leaveBtn.textContent = game.inCoop ? 'Tap again: leave the co-op game' : 'Tap again: leave (saved at floor start)';
       leaveBtn.classList.add('danger');
       clearTimeout(leaveTimer);
       leaveTimer = window.setTimeout(disarmLeave, 3000);

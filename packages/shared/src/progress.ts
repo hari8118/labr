@@ -119,7 +119,8 @@ export function stoneSkin(rank: number): { duration: number; cooldown: number } 
 
 /** The hero level needed for rank `r` of any skill. */
 export function rankLevel(r: number): number {
-  return r <= 1 ? 1 : (r - 1) * 2;
+  // v0.6: gentler, so points won from kills can be spent early
+  return r <= 2 ? 1 : (r - 2) * 2 + 1;
 }
 
 /** Legacy perks (v0.3), refunded as skill points when an old save loads. */
@@ -131,6 +132,8 @@ export interface HeroState {
   /** Skill points not spent yet. */
   points: number;
   skills: Partial<Record<SkillId, number>>;
+  /** Kill shards toward the next skill point from fighting (v0.6). */
+  shards?: number;
   /** Only in saves from v0.3. */
   perks?: Partial<Record<PerkId, number>>;
 }
@@ -143,9 +146,30 @@ export function newHero(): HeroState {
 /** Bring an older save up to date (v0.3 perks become skill points). */
 export function migrateHero(h: Partial<HeroState> | undefined): HeroState {
   if (!h || typeof h.level !== 'number') return newHero();
-  const out: HeroState = { level: h.level, xp: h.xp ?? 0, points: h.points ?? 0, skills: { ...(h.skills ?? {}) } };
+  const out: HeroState = { level: h.level, xp: h.xp ?? 0, points: h.points ?? 0, skills: { ...(h.skills ?? {}) }, shards: h.shards ?? 0 };
   if (h.perks) out.points += Object.values(h.perks).reduce((a, b) => a + (b ?? 0), 0);
   return out;
+}
+
+/**
+ * Skill points from kills (v0.6 play-test request): every kill gives shards (more for Big,
+ * Giant and elite monsters and the Warden); every KILL_SHARDS shards make a skill point.
+ */
+export const KILL_SHARDS = 10;
+
+export function killShards(kind: MonsterKind, size: number, elite: boolean): number {
+  if (kind === 'warden') return KILL_SHARDS * 2;
+  const big = size >= 1.75 ? 4 : size >= 1.2 ? 2 : 1;
+  return big + (elite ? 4 : 0) + (kind === 'rabbit' ? 0 : 1);
+}
+
+/** Add kill shards; returns how many skill points they made. */
+export function addShards(h: HeroState, n: number): number {
+  const total = (h.shards ?? 0) + n;
+  const pts = Math.floor(total / KILL_SHARDS);
+  h.shards = total - pts * KILL_SHARDS;
+  h.points += pts;
+  return pts;
 }
 
 /** Points a level gives: one, plus a bonus point every 5th level. */

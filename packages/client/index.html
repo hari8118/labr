@@ -22,6 +22,7 @@
     <div id="stonefx"></div>
     <div id="dmg-dir"></div>
     <div id="hud" class="hidden">
+      <button id="hero-btn" class="hud-btn" aria-label="Hero: skills and points" data-icon="hero"><b class="hidden">0</b></button>
       <div id="bars">
         <div id="hp" class="bar"><div id="hp-lag" class="lag"></div><div id="hp-fill" class="fill"></div><span id="hp-text"></span></div>
         <div id="stamina" class="bar"><div id="stamina-fill" class="fill"></div><span id="stamina-label"></span></div>
@@ -40,6 +41,16 @@
       <div id="guide" class="hidden"><i>⬆</i><span>Nearest sigil</span></div>
       <canvas id="minimap"></canvas>
       <button id="btn-settings" class="hud-btn" aria-label="Settings" data-icon="settings"></button>
+      <button id="btn-chat" class="hud-btn coop-only hidden" aria-label="Team chat" data-icon="chat"></button>
+      <button id="btn-mic" class="hud-btn coop-only hidden" aria-label="Voice chat: tap to talk or mute" data-icon="mic"></button>
+      <div id="team" class="hidden"></div>
+      <div id="chat-log" class="hidden"></div>
+      <div id="chat-bar" class="hidden">
+        <div id="chat-chips">
+          <button>Help!</button><button>Follow me</button><button>Rune here</button><button>To the altar</button><button>Stairs found!</button><button>Wait for me</button><button>Sigil here</button>
+        </div>
+        <form id="chat-form"><input id="chat-input" maxlength="140" autocomplete="off" placeholder="Message your team" /><button id="chat-send" class="primary">Send</button></form>
+      </div>
       <div id="slots">
         <button class="slot offhand" data-slot="t" aria-label="Torch: tap to raise or lower"><span class="icon"></span><span class="sub"></span><span class="charge"><i></i></span></button>
         <button class="slot weapon" data-slot="w"><span class="icon"></span><span class="pips hidden"><i></i><i></i><i></i><i></i><i></i></span></button>
@@ -56,7 +67,6 @@
       <button id="btn-stone" class="hud-btn ability hidden" aria-label="Stone Skin (V)" data-icon="stoneskin"><i class="cd"></i></button>
       <button id="btn-sprint" class="hud-btn labeled" aria-label="Run (tap to keep running)" data-icon="sprint"><b>RUN</b></button>
       <button id="btn-jump" class="hud-btn labeled" aria-label="Jump (Space)" data-icon="jump"><b>JUMP</b></button>
-      <button id="btn-nv" class="hud-btn ability labeled" aria-label="Night vision (N)" data-icon="goggles"><i class="cd"></i><b>NIGHT</b></button>
       <button id="btn-crouch" class="hud-btn" aria-label="Crouch toggle" data-icon="crouch"></button>
       <div id="tip"></div>
     </div>
@@ -72,6 +82,7 @@
         <div class="buttons center">
           <button id="btn-menu">Main menu</button>
           <button id="btn-retry" class="primary">Try again</button>
+          <span id="dead-wait" class="small hidden">Waiting for the host…</span>
         </div>
       </div>
     </div>
@@ -84,6 +95,7 @@
         <div id="menu" class="menu hidden">
           <button id="m-continue" class="primary hidden">Continue</button>
           <button id="m-new" class="primary">New run</button>
+          <button id="m-coop" class="primary">Co-op · 2–4 players</button>
           <button id="m-how">How to play</button>
           <button id="m-records">Records</button>
           <button id="m-settings">Settings</button>
@@ -104,6 +116,41 @@
         <div class="buttons">
           <button id="nr-back">Back</button>
           <button id="nr-start" class="primary">Enter the labyrinth</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="coop" class="overlay panel hidden">
+      <div class="panel-inner">
+        <h2>Co-op</h2>
+        <p class="small">2–4 players in the same labyrinth. One phone hosts and gets a room code; the others join with it. Everyone needs the internet. Find the runes together, revive each other, and go down the stairs as a team.</p>
+        <div id="coop-start-box">
+          <h3>Your name</h3>
+          <input id="coop-name" maxlength="16" autocomplete="off" />
+          <div class="buttons">
+            <button id="coop-host" class="primary">Host a game</button>
+          </div>
+          <h3>Join a friend</h3>
+          <div class="row">
+            <input id="coop-code" maxlength="5" autocomplete="off" placeholder="Room code" />
+            <button id="coop-join" class="primary">Join</button>
+          </div>
+        </div>
+        <div id="coop-room" class="hidden">
+          <h3>Room code</h3>
+          <p id="coop-code-show" class="code"></p>
+          <p class="small" id="coop-room-hint"></p>
+          <h3>Players</h3>
+          <ul id="coop-players"></ul>
+          <div id="coop-host-only">
+            <h3>Difficulty</h3>
+            <div id="coop-diff" class="choice"></div>
+          </div>
+        </div>
+        <p id="coop-status" class="small"></p>
+        <div class="buttons">
+          <button id="coop-back">Back</button>
+          <button id="coop-go" class="primary hidden">Start the game</button>
         </div>
       </div>
     </div>

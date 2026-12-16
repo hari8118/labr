@@ -134,6 +134,11 @@ export const ITEM_CHARGE: Partial<Record<ItemKind, number>> = { goggles: 90, shi
 export const ELITE_LOOT: readonly ItemKind[] = ['sword', 'grenade', 'medkit', 'goggles', 'vest'];
 /** What a fallen skeleton sometimes drops (22%). */
 export const DROP_LOOT: readonly ItemKind[] = ['medkit', 'herbs', 'grenade', 'torch', 'flare'];
+/** Rare drops from kills (v0.6): sometimes, more often from big monsters. */
+export const RARE_DROP: readonly ItemKind[] = ['phoenix', 'satchel', 'vest', 'shield', 'sword', 'goggles'];
+export function rareDropChance(size: number, elite: boolean): number {
+  return elite ? 0.5 : size >= 1.75 ? 0.3 : size >= 1.2 ? 0.14 : 0.06;
+}
 
 export type DamageType = 'blunt' | 'slash' | 'fire' | 'explosive';
 
@@ -201,13 +206,7 @@ export const FLARE = { seconds: 30, light: 10 } as const;
  * How far you can see (meters): beyond this the darkness swallows everything. It depends on what
  * lights your way: nothing, a dying torch, a torch, the fire stick, or night goggles.
  */
-export const VISION = { dark: 3.5, embers: 4.5, torch: 9, firestick: 24, goggles: 18, nightEyes: 13 } as const;
-/**
- * Built-in night vision (v0.5 play-test request): every hero has it. It runs on a charge that
- * drains while it is on and refills while it is off. Goggles see farther and last longer.
- */
-export const NIGHT_EYES = { seconds: 60, refill: 0.5, minStart: 8 } as const;
-/** Jump (v0.5): clears floor traps (spike and dart plates, fire vents) and low obstacles. */
+export const VISION = { dark: 3.5, embers: 4.5, torch: 9, firestick: 24, goggles: 18 } as const;
 export const JUMP = { speed: 4.9, gravity: 15, stamina: 8 } as const;
 
 /** Night Goggles: green night vision, the torch is put away while they are on (monsters see you less). */

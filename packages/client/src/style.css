@@ -81,7 +81,7 @@ body {
 }
 #bars {
   position: absolute;
-  left: calc(calc(12px * var(--u)) + var(--safe-l));
+  left: calc(calc(64px * var(--u)) + var(--safe-l));
   top: calc(10px * var(--u));
   width: calc(170px * var(--u));
 }
@@ -1289,19 +1289,221 @@ body:has(.overlay.panel:not(.hidden)) #toast {
   width: calc(50px * var(--u));
   height: calc(50px * var(--u));
 }
-#btn-nv {
-  overflow: visible;
-  right: calc(184px * var(--u) + var(--safe-r));
-  bottom: calc(170px * var(--u));
-  border-color: rgba(110, 255, 140, 0.55);
+
+/* ---------- v0.6: hero portrait (skill points) ---------- */
+#hero-btn {
+  left: calc(10px * var(--u) + var(--safe-l));
+  top: calc(8px * var(--u));
+  width: calc(46px * var(--u));
+  height: calc(46px * var(--u));
+  border: none;
+  background:
+    radial-gradient(circle, rgba(18, 13, 10, 0.85) 62%, transparent 63%),
+    conic-gradient(#c58bff var(--fill, 0deg), rgba(217, 199, 168, 0.3) 0);
 }
-#btn-nv .cd {
+#hero-btn .ico {
+  width: 70%;
+  height: 70%;
+}
+#hero-btn b {
+  position: absolute;
+  right: calc(-4px * var(--u));
+  top: calc(-4px * var(--u));
+  min-width: calc(17px * var(--u));
+  height: calc(17px * var(--u));
+  border-radius: calc(9px * var(--u));
+  background: #ffd36b;
+  color: #1a1208;
+  font: bold calc(11px * var(--u)) / calc(17px * var(--u)) system-ui, sans-serif;
+  box-shadow: 0 0 8px rgba(255, 211, 107, 0.9);
+}
+#hero-btn.points {
+  animation: heropulse 1.6s ease-in-out infinite;
+}
+@keyframes heropulse {
+  50% {
+    filter: brightness(1.35);
+  }
+}
+.floater.skill {
+  color: #ffd36b;
+}
+.floater.rare {
+  color: #c58bff;
+}
+
+/* ---------- co-op (v0.6) ---------- */
+#btn-chat,
+#btn-mic {
+  top: calc(10px * var(--u));
+  width: calc(42px * var(--u));
+  height: calc(42px * var(--u));
+}
+#btn-chat {
+  right: calc(calc(190px * var(--u)) + var(--safe-r));
+}
+#btn-mic {
+  right: calc(calc(238px * var(--u)) + var(--safe-r));
+  opacity: 0.55;
+}
+#btn-mic.on {
+  opacity: 1;
+  border-color: #7dff9a;
+  box-shadow: 0 0 calc(10px * var(--u)) rgba(125, 255, 154, 0.5);
+}
+#btn-chat.unread {
+  border-color: var(--ember);
+  box-shadow: 0 0 calc(10px * var(--u)) rgba(255, 140, 60, 0.6);
+}
+#team {
+  position: absolute;
+  left: calc(calc(12px * var(--u)) + var(--safe-l));
+  top: calc(118px * var(--u));
+  width: calc(150px * var(--u));
+  pointer-events: none;
+}
+#team .mate {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--u));
+  margin-bottom: calc(4px * var(--u));
+  font-size: calc(11px * var(--u));
+  color: #9fd0ff;
+  text-shadow: 0 1px 2px #000;
+}
+#team .mate span {
+  flex: 0 0 calc(62px * var(--u));
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#team .mate .hpb {
+  flex: 1;
+  height: calc(6px * var(--u));
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
   overflow: hidden;
 }
-#btn-nv.on {
-  background: rgba(70, 255, 120, 0.3);
-  box-shadow: 0 0 12px rgba(80, 255, 130, 0.6);
+#team .mate .hpb i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #c62828, #ef5350);
 }
-#btn-nv.empty {
+#team .mate.down span {
+  color: #ffb347;
+}
+#team .mate.dead {
   opacity: 0.45;
+}
+#team .mate.talk span::after {
+  content: ' ♪';
+  color: #7dff9a;
+}
+#chat-log {
+  position: absolute;
+  left: calc(calc(12px * var(--u)) + var(--safe-l));
+  top: calc(200px * var(--u));
+  width: min(40vw, calc(300px * var(--u)));
+  pointer-events: none;
+  font-size: calc(12px * var(--u));
+  line-height: 1.35;
+}
+#chat-log div {
+  padding: calc(2px * var(--u)) calc(6px * var(--u));
+  margin-bottom: calc(2px * var(--u));
+  background: rgba(8, 8, 10, 0.55);
+  border-radius: 4px;
+  color: #e9e2d4;
+  transition: opacity 0.8s;
+}
+#chat-log div b {
+  color: #9fd0ff;
+}
+#chat-log div.ping {
+  color: #ffd36b;
+}
+#chat-log div.info {
+  color: #a8b0b8;
+  font-style: italic;
+}
+#chat-log div.old {
+  opacity: 0;
+}
+#chat-bar {
+  position: absolute;
+  left: 50%;
+  top: calc(60px * var(--u));
+  transform: translateX(-50%);
+  width: min(80vw, calc(520px * var(--u)));
+  padding: calc(8px * var(--u));
+  background: rgba(14, 12, 10, 0.92);
+  border: 1px solid rgba(217, 199, 168, 0.35);
+  border-radius: 8px;
+  pointer-events: auto;
+  z-index: 30;
+}
+#chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(5px * var(--u));
+  margin-bottom: calc(6px * var(--u));
+}
+#chat-chips button {
+  font-size: calc(12px * var(--u));
+  padding: calc(4px * var(--u)) calc(8px * var(--u));
+}
+#chat-form {
+  display: flex;
+  gap: calc(6px * var(--u));
+}
+#chat-input,
+#coop-name,
+#coop-code {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 15px;
+  padding: 7px 10px;
+  color: #f1eadc;
+  background: #15120f;
+  border: 1px solid rgba(217, 199, 168, 0.4);
+  border-radius: 6px;
+}
+#coop-name {
+  width: 100%;
+  box-sizing: border-box;
+}
+#coop-code {
+  text-transform: uppercase;
+  letter-spacing: 0.25em;
+}
+#coop .row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#coop .code {
+  font-size: 34px;
+  letter-spacing: 0.3em;
+  margin: 2px 0;
+  color: #ffd36b;
+  font-weight: bold;
+  user-select: all;
+}
+#coop-players {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+#coop-players li {
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(217, 199, 168, 0.12);
+  font-size: 14px;
+}
+#coop-players li small {
+  opacity: 0.6;
+  margin-left: 6px;
+}
+#coop-status.bad {
+  color: #ff8a80;
 }

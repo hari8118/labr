@@ -21,7 +21,8 @@ import {
   trapCount,
   VISION,
   JUMP,
-  NIGHT_EYES,
+  RARE_DROP,
+  rareDropChance,
   WARDEN,
   type DamageType,
   type Difficulty,
@@ -82,6 +83,9 @@ import {
   xpToNext,
   heroStats,
   killXp,
+  killShards,
+  addShards,
+  KILL_SHARDS,
   newHero,
   migrateHero,
   raiseSkill,
@@ -123,6 +127,8 @@ import { Traps, type Trap, type TrapActor } from './Traps';
 import { Chests, type Chest } from './Chests';
 import { ChalkMarks } from './Marks';
 import { Meta, type RunStats } from './Meta';
+import type { Coop } from './Coop';
+import type { Msg } from '../net/Net';
 
 export interface GameUi {
   stats: HTMLElement;
@@ -137,6 +143,8 @@ export interface GameUi {
   /** Floor 6 cleared: the story is over. */
   onVictory(stats: RunStats): void;
   setFade(on: boolean): void;
+  /** Co-op: the host started the run, moved everyone to a new floor, the whole team fell, or the game ended. */
+  coopEvent?(e: 'start' | 'floor' | 'wipe' | 'end'): void;
 }
 
 type ShiftPhase = 'calm' | 'moving';
@@ -195,6 +203,8 @@ const HEMI_SKY = new THREE.Color(0x4c5564);
 const HEMI_NV = new THREE.Color(0x8aff9a);
 const WHITE = new THREE.Color(0xffffff);
 const TIPS_KEY = 'ld.tips';
+/** Co-op: seconds a downed player waits for a teammate (§12). */
+const COOP_DOWNED = 30;
 const TIER_UP: Record<ItemTier, ItemTier> = { common: 'uncommon', uncommon: 'rare', rare: 'rare' };
 
 function vibrate(p: number | number[]): void {
@@ -354,9 +364,6 @@ export class Game {
   // items
   private selectedThrow: 'grenade' | 'flare' | null = null;
   private compassT = 0;
-  /** Built-in night vision: on/off and seconds of charge left. */
-  private nightEyesOn = false;
-  private nightEyes: number = NIGHT_EYES.seconds;
   private guideDist = new Int32Array(1);
   private guideKey = '';
   private traps!: Traps;
@@ -370,6 +377,15 @@ export class Game {
   private cracked = new Set<number>();
   private crackedDark = false;
   private tips = new Set<string>();
+  // ---- co-op (v0.6) ----
+  coop: Coop | null = null;
+  /** The seed of this floor: every phone in a co-op game builds the same labyrinth from it. */
+  floorSeed = 0;
+  private clipList: string[] = [];
+  private mateSlot = -1;
+  private wipeSent = false;
+  private igniteSent = new Map<number, number>();
+  private remoteHandlers: Monsters['remote'] = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -463,13 +479,14 @@ export class Game {
     this.avatar = new PlayerAvatar(this.models, this.art, this.tppTorch);
     this.scene.add(this.avatar.root);
     this.monsters = new Monsters(this.models, {
-      attackPlayer: (m, dmg, info) => this.monsterHitsPlayer(m, dmg, info),
+      attackPlayer: (m, dmg, info, target) => this.monsterHitsPlayer(m, dmg, info, target),
       sound: (kind, m) => this.monsterSound(kind, m),
       jumpscare: (m) => this.jumpscare(m),
       burst: (x, y, z, n, color) => this.particles.emit(x, y, z, n, color, { speed: 2.2, life: 0.7, gravity: -0.3 }),
       died: (m) => this.monsterDied(m),
       wardenDown: (m, killed) => this.wardenDown(m, killed),
     });
+    this.clipList = [...this.models.clips.keys()].sort();
     this.items = new WorldItems(this.art);
     this.traps = new Traps(this.art, this.particles, this.mask);
     this.traps.setPreset(this.preset);
@@ -540,7 +557,7 @@ export class Game {
   }
 
   /** A whole new run from floor 1 (or 6 for the stress test), with a difficulty and a starting kit (§17). */
-  newGame(difficulty: Difficulty = this.difficulty, kit: KitName = this.kit): void {
+  newGame(difficulty: Difficulty = this.difficulty, kit: KitName = this.kit, floor = settings.mazeSize === 'stress' ? 6 : 1, seed = randomSeed()): void {
     this.difficulty = difficulty;
     this.kit = this.meta.kitUnlocked(kit) ? kit : 'wanderer';
     this.inv.reset();
@@ -557,7 +574,7 @@ export class Game {
     this.player.health = this.player.maxHealth;
     this.player.stamina = this.player.staminaMax;
     this.player.crouching = false;
-    this.startFloor(settings.mazeSize === 'stress' ? 6 : 1);
+    this.startFloor(floor, seed);
   }
 
   /** Pick up a saved run (Continue): the floor it was on, with what you had when you entered it. */
@@ -586,7 +603,8 @@ export class Game {
     return {
       ...base,
       shiftSeconds: Math.max(150, Math.round((base.shiftSeconds - extra * 15) * d.shift)),
-      mobCap: Math.min(24, base.mobCap + extra * 2),
+      // co-op: more of the dead for more players (§12)
+      mobCap: Math.min(30, Math.round((base.mobCap + extra * 2) * (1 + 0.5 * (this.players - 1)))),
       items: Math.round(base.items * d.items),
     };
   }
@@ -594,6 +612,8 @@ export class Game {
   /** Build floor n. Inventory carries over; runes never do. */
   startFloor(n: number, seed = randomSeed()): void {
     this.floorNo = n;
+    this.floorSeed = seed;
+    this.wipeSent = false;
     this.spec = this.specFor(n);
     this.floor = generateFloor({ ...this.spec, seed, sconceDensity: 3 });
     this.rng = new Rng(seed ^ 0xa11ce);
@@ -601,8 +621,6 @@ export class Game {
     this.inv.shieldSlot = this.inv.gogglesSlot = -1;
     this.checkpoint = this.inv.save();
     this.secondWind = true;
-    this.nightEyesOn = false;
-    this.nightEyes = NIGHT_EYES.seconds;
     this.player.y = this.player.vy = 0;
     this.downed = 0;
     this.downView = 0;
@@ -654,7 +672,7 @@ export class Game {
     this.vm.setWeapon(this.inv.weapon);
     this.warmUp();
     // the checkpoint (§17): Continue picks up here
-    if (this.loaded && this.state !== 'title') this.saveRun();
+    if (this.loaded && this.state !== 'title' && !this.inCoop) this.saveRun();
   }
 
   /** Save the run as it was when this floor began. */
@@ -951,18 +969,30 @@ export class Game {
     const m = f.maze;
     this.items.clear();
     this.monsters.clear();
-    for (const v of f.vaults) this.items.addAtCell('rune', v.y * m.w + v.x, m, true);
+    const guest = this.isGuest;
+    if (!guest) for (const v of f.vaults) this.items.addAtCell('rune', v.y * m.w + v.x, m, true);
     const taken = new Set<number>();
     const roll = { rare: DIFFICULTY[this.difficulty].rare, boost: this.world.items };
-    for (const it of placeItems(f, seed ^ 0x1735, this.spec.items, taken, roll)) this.items.addAtCell(it.kind, it.cell, m);
+    // a co-op guest works the item cells out too (the chests depend on them) but the host sends the items
+    for (const it of placeItems(f, seed ^ 0x1735, this.spec.items, taken, roll)) if (!guest) this.items.addAtCell(it.kind, it.cell, m);
     // Cache Nook chests and the floor's Lore Stone (§4.3)
     this.chests.build(placeChests(f, seed ^ 0xc4e57, this.floorNo, taken), m);
+    if (guest) {
+      const start = f.spawn.y * m.w + f.spawn.x;
+      this.traps.build(placeTraps(m, seed ^ 0x7a9, trapCount(this.floorNo), this.floorNo, nearCells(m, start, 3)), m);
+      return;
+    }
     const lore = this.floorNo <= LORE.length && !this.meta.records.lore.includes(this.floorNo) ? placeLore(f, seed ^ 0x10e, taken) : -1;
     if (lore >= 0) this.items.addAtCell('lore', lore, m, true);
     // traps, kept away from the start
     const start = f.spawn.y * m.w + f.spawn.x;
     this.traps.build(placeTraps(m, seed ^ 0x7a9, trapCount(this.floorNo), this.floorNo, nearCells(m, start, 3)), m);
 
+    // co-op: a pair of night goggles near the start for every extra player
+    if (this.players > 1) {
+      const near = [...nearCells(m, start, 2)].filter((c) => c !== start && !taken.has(c));
+      for (let i = 1; i < this.players && near.length; i++) this.items.addAtCell('goggles', near.splice(this.rng.int(near.length), 1)[0], m);
+    }
     // one Rune Vault has an elite guard (§4.3)
     const guardKind: MonsterKind = this.world.guard;
     const v = this.rng.pick(f.vaults);
@@ -1118,12 +1148,19 @@ export class Game {
     this.pushOutOfObstacles();
     this.updateFlow();
 
-    if (playing || this.state === 'dead') {
+    // in co-op the world never pauses: the others are still playing
+    if (playing || this.state === 'dead' || (this.inCoop && this.state === 'pause')) {
       this.updateShift(simDt);
-      this.monsters.update(simDt, this.monsterWorld(), this.rng);
-      this.updateSpawning(simDt);
+      if (this.isGuest) this.monsters.updatePuppets(simDt, this.monsterWorld());
+      else {
+        this.monsters.update(simDt, this.monsterWorld(), this.rng);
+        this.updateSpawning(simDt);
+      }
       this.updateTraps(simDt);
     }
+    // a guest's monsters are puppets: hits on them go to the host
+    this.monsters.remote = this.isGuest ? this.remoteHandlers : null;
+    if (this.inCoop) this.updateCoop(dt);
     if (playing) {
       this.floorTime += dt;
       this.stats.seconds += dt;
@@ -1160,7 +1197,7 @@ export class Game {
     this.avatar.setWeapon(this.inv.weapon);
     this.avatar.update(simDt, p.x, p.z, p.yaw, p.speed, p.sprinting, p.backwards, p.crouching, p.y);
     const tpp = this.rig.blend > 0.5;
-    this.avatar.root.visible = tpp && this.rig.armLength > 0.7;
+    this.avatar.root.visible = tpp && this.rig.armLength > 0.7 && !this.spectating;
     this.vm.setWeapon(this.inv.weapon);
     const fuel = this.inv.torch;
     this.vmTorch.level = this.tppTorch.level = fuel <= 0 ? 0 : Math.min(1, fuel / 60);
@@ -1307,6 +1344,21 @@ export class Game {
       camX: this.camera.position.x,
       camZ: this.camera.position.z,
       viewDistance: this.preset.viewDistance,
+      // co-op host: the monsters hunt whichever player is nearest
+      targets:
+        this.isHost && this.coop!.mates.size
+          ? [
+              {
+                id: '',
+                x: p.x,
+                z: p.z,
+                alive: p.alive && this.state === 'play' && this.downed <= 0,
+                seeRange: (lit ? PLAYER.seenLit : PLAYER.seenDark) * (p.crouching ? PLAYER.crouchSeen : 1),
+                dist: this.playerDist,
+              },
+              ...this.coop!.targets(),
+            ]
+          : undefined,
     };
   }
 
@@ -1408,7 +1460,7 @@ export class Game {
       vibrate([300, 120, 300]);
       // cracked sigils (Floor 3+, §5.2): 20% flicker now and go dark at T − 10 s
       this.cracked.clear();
-      if (this.floorNo >= 3) {
+      if (this.floorNo >= 3 && !this.isGuest) {
         const spawnCell = this.floor.spawn.y * this.floor.maze.w + this.floor.spawn.x;
         const pool = this.floor.sigils.filter((c) => c !== spawnCell);
         const n = Math.round(this.floor.sigils.length * 0.2);
@@ -1436,7 +1488,8 @@ export class Game {
         if (sec <= 5) vibrate(60);
       }
     }
-    if (T <= 0) this.beginShift();
+    // a co-op guest waits for the host's word that the walls move
+    if (T <= 0 && !this.isGuest) this.beginShift();
   }
 
   private beginShift(): void {
@@ -1453,6 +1506,10 @@ export class Game {
     this.flowDirty = true;
     this.lastPlayerCell = -1;
     this.audio.grind(SHIFT.riseEnd);
+    if (this.isHost) {
+      this.coop!.shiftBegan(this.shiftIndex + 1);
+      this.coop!.mazeChanged();
+    }
     try {
       localStorage.setItem(SEEN_SHIFT_KEY, '1');
     } catch {
@@ -1480,9 +1537,13 @@ export class Game {
   private shiftDamage(): void {
     const p = this.player;
     // the exit window ends now; anyone already on the stairs goes down (§5.5)
-    if (this.exit) {
-      if (Math.hypot(p.x - this.exit.x, p.z - this.exit.z) < 1.8 && p.alive) {
-        this.descend();
+    if (this.exit && !this.isGuest) {
+      const ex = this.exit;
+      const onStairs = (x: number, z: number) => Math.hypot(x - ex.x, z - ex.z) < 1.8;
+      const mateThere = this.isHost && [...this.coop!.mates.values()].some((m) => !m.dead && !m.down && onStairs(m.x, m.z));
+      if ((onStairs(p.x, p.z) && p.alive) || mateThere) {
+        if (this.isHost) this.teamDescend();
+        else this.descend();
         return;
       }
       this.exit.dispose();
@@ -1498,7 +1559,7 @@ export class Game {
         this.hurtPlayer(rule === 'downed' ? p.health : crushDamage(p.maxHealth, rule), null, true);
       }
     } else if (this.state === 'play') this.stats.shifts++;
-    const killed = this.monsters.crush(this.floor.maze);
+    const killed = this.isGuest ? 0 : this.monsters.crush(this.floor.maze);
     if (killed) {
       this.ui.toast(killed === 1 ? 'A skeleton was crushed' : `${killed} skeletons were crushed`);
       this.meta.bump('crushedByShift', killed);
@@ -1528,7 +1589,7 @@ export class Game {
     this.guideKey = '';
     this.tutorial = false;
     this.updateFlow();
-    this.moveItems(to);
+    if (!this.isGuest) this.moveItems(to);
     // chalk marks are erased, cracked sigils mend, and the traps are set somewhere new
     if (this.marks.count) this.ui.toast('The Shift erased your chalk marks');
     this.marks.clear();
@@ -1536,9 +1597,17 @@ export class Game {
     this.crackedDark = false;
     this.view!.setCracked(this.cracked, false, this.time);
     const here = this.player.cellY * to.w + this.player.cellX;
-    this.traps.build(placeTraps(to, this.rng.int(1 << 30), trapCount(this.floorNo), this.floorNo, nearCells(to, here, 2)), to);
+    // co-op: every phone sets the same traps (seeded by the floor and the Shift)
+    const trapSeed = this.inCoop ? (this.floorSeed * 31 + this.shiftIndex) | 0 : this.rng.int(1 << 30);
+    this.traps.build(placeTraps(to, trapSeed, trapCount(this.floorNo), this.floorNo, this.inCoop ? nearCells(to, this.floor.spawn.y * to.w + this.floor.spawn.x, 1) : nearCells(to, here, 2)), to);
     this.meta.bump('shiftsSurvived');
     if (this.player.alive) this.xp(XP.shift, 'survived the Shift');
+    if (this.isHost) this.coop!.mazeChanged();
+    if (this.isGuest) {
+      // the host decides what comes out of the walls and where the stairway opens
+      if (this.runesPlaced < 3) this.ui.hud.showBanner('THE LABYRINTH HAS SHIFTED', 'Your map is gone. New paths, new dangers.', 3);
+      return;
+    }
     // the Warden wakes from the 2nd Shift on Floors 3–5 (§11.3)
     if (!this.wardenSpawned && this.floorNo >= WARDEN.fromFloor && this.floorNo < WARDEN.finalFloor && this.shiftIndex >= WARDEN.fromShift) {
       const cell = this.pickSpawnCell(this.playerDist, 10);
@@ -1589,11 +1658,17 @@ export class Game {
     if (!cands.length) return;
     const max = Math.max(...cands.map((s) => this.playerDist[s]));
     const far = cands.filter((s) => this.playerDist[s] >= max * 0.6);
-    const cell = this.rng.pick(far);
+    this.openExitAt(this.rng.pick(far));
+  }
+
+  /** The stairway appears at this cell (on a guest's phone: where the host's opened). */
+  private openExitAt(cell: number): void {
+    const m = this.floor.maze;
+    this.exit?.dispose();
     this.exit = new ExitStair(cell, m.w, this.preset, this.mask);
     this.scene.add(this.exit.group);
     this.audio.rune();
-    if (this.floorNo === WARDEN.finalFloor && (!this.warden || !this.warden.alive)) {
+    if (this.floorNo === WARDEN.finalFloor && !this.isGuest && (!this.warden || !this.warden.alive)) {
       // the showdown (§11.3): the Warden guards the last stairway, and this time it can die
       const cx = cell % m.w;
       const cy = Math.floor(cell / m.w);
@@ -1659,7 +1734,7 @@ export class Game {
     actors.length = 0;
     // in the air you sail over plates and vents
     if (p.alive && this.state === 'play' && p.y < 0.3) actors.push({ x: p.x, z: p.z, key: p });
-    for (const m of this.monsters.list) if (m.alive && m.state !== 'rise' && m.kind !== 'warden') actors.push({ x: m.x, z: m.z, key: m });
+    if (!this.isGuest) for (const m of this.monsters.list) if (m.alive && m.state !== 'rise' && m.kind !== 'warden') actors.push({ x: m.x, z: m.z, key: m });
     this.traps.update(
       dt,
       actors,
@@ -1762,6 +1837,10 @@ export class Game {
     this.attackCooldown = dur;
     this.audio.swing(heavy || kind === 'sword' || kind === 'bat');
     this.avatar.attack(kind, dur, heavy);
+    if (this.coop) {
+      this.coop.atkSeq++;
+      this.coop.heavy = heavy;
+    }
     this.vm.attack(dur);
     if (weak) this.ui.toast('Too tired: weak swing');
     // aim assist (§10): turn up to 15° toward the nearest monster in front
@@ -1835,6 +1914,7 @@ export class Game {
       // backstab: an unaware monster hit from behind
       const back = this.monsters.unaware(m) && Math.abs(angleTo(m, p.x, p.z)) > 1.75 && m.kind !== 'warden';
       const dmg = base * (back ? this.heroK.backstab : 1);
+      m.killer = '';
       const dead = this.monsters.damage(m, dmg, w.type, p.x, p.z, knock);
       killed = dead || killed;
       const top = m.height * 1.05;
@@ -1857,7 +1937,16 @@ export class Game {
     if (killed) vibrate(60);
   }
 
-  private monsterHitsPlayer(m: Monster, dmg: number, info?: HitInfo): void {
+  private monsterHitsPlayer(m: Monster, dmg: number, info?: HitInfo, target?: string): void {
+    // co-op host: the blow landed on a teammate; their phone works out the damage
+    if (target && this.isHost) {
+      this.coop!.sendHurt(target, dmg, m.x, m.z, info, m.def.name);
+      return;
+    }
+    this.takeMonsterHit(dmg, m, m.def.name, info);
+  }
+
+  private takeMonsterHit(dmg: number, m: { x: number; z: number }, name: string, info?: HitInfo): void {
     const p = this.player;
     // a raised shield stops bolts, webs and curses from the front
     if (info?.projectile && this.inv.shield && info.from && Math.abs(angleTo(p, info.from.x, info.from.z)) < Math.PI / 3) {
@@ -1870,7 +1959,7 @@ export class Game {
     if (p.health >= before || !p.alive) return;
     if (info?.slow) {
       p.slow(info.slow.k, info.slow.seconds);
-      this.ui.toast(info.projectile === 'web' ? 'Webbed! You can barely move' : `The ${m.def.name.toLowerCase()} holds you!`);
+      this.ui.toast(info.projectile === 'web' ? 'Webbed! You can barely move' : `The ${name.toLowerCase()} holds you!`);
     }
     if (info?.drain) {
       p.stamina = Math.max(0, p.stamina - info.drain);
@@ -1936,7 +2025,7 @@ export class Game {
       return;
     }
     p.health = 0;
-    if (this.secondWind) this.goDown();
+    if (this.secondWind || (this.inCoop && this.coop!.anyMateAlive && this.downed <= 0)) this.goDown();
     else this.die();
   }
 
@@ -1951,7 +2040,8 @@ export class Game {
     this.swing = null;
     this.heals = [];
     const canHeal = this.inv.pack.some((s) => s?.kind === 'medkit' || s?.kind === 'herbs');
-    this.downed = canHeal ? SECOND_WIND.downedSeconds : 2.5;
+    const team = this.inCoop && this.coop!.anyMateAlive;
+    this.downed = team ? COOP_DOWNED : canHeal ? SECOND_WIND.downedSeconds : 2.5;
     this.downedShown = -1;
     this.avatar.die();
     this.audio.setRumble(0);
@@ -1961,14 +2051,20 @@ export class Game {
       const d = Math.hypot(m.x - p.x, m.z - p.z);
       if (m.alive && d < 5) this.monsters.damage(m, 0, 'blunt', p.x, p.z, 3);
     }
-    if (!canHeal) this.ui.hud.showBanner('DOWNED', 'Nothing to heal with…', 2.5);
+    if (team) {
+      this.coop!.say('I am down! Revive me!', 'ping');
+      this.ui.hud.showBanner('DOWNED', 'A teammate can revive you · or use a Medkit or Herbs', 3);
+    } else if (!canHeal) this.ui.hud.showBanner('DOWNED', 'Nothing to heal with…', 2.5);
   }
 
   private updateDowned(dt: number): void {
     if (this.downed <= 0) return;
     this.downed -= dt;
     const left = Math.max(0, Math.ceil(this.downed));
-    if (left !== this.downedShown && this.inv.pack.some((s) => s?.kind === 'medkit' || s?.kind === 'herbs')) {
+    if (left !== this.downedShown && this.inCoop) {
+      this.downedShown = left;
+      this.ui.hud.showBanner('DOWNED', `Waiting for a teammate to revive you · ${left}`, 1.2);
+    } else if (left !== this.downedShown && this.inv.pack.some((s) => s?.kind === 'medkit' || s?.kind === 'herbs')) {
       this.downedShown = left;
       this.ui.hud.showBanner('DOWNED', `Tap a Medkit or Herbs slot to get up · ${left}`, 1.2);
     }
@@ -2018,6 +2114,11 @@ export class Game {
     this.cancelInput();
     this.avatar.die();
     this.audio.setRumble(0);
+    if (this.inCoop) {
+      // co-op: watch your team; everyone is back on the next floor (or the team tries again)
+      this.ui.hud.showBanner('YOU HAVE FALLEN', this.coop!.anyMateAlive ? 'Your team fights on. Reach the stairs together and you rise again.' : 'The whole team has fallen…', 4);
+      return;
+    }
     const retries = this.retries;
     if (retries === 0) {
       this.meta.clearRun();
@@ -2027,9 +2128,37 @@ export class Game {
   }
 
   private monsterDied(m: Monster): void {
+    if (m.killer && this.isHost) {
+      // a teammate landed the killing blow: the experience and kill shards are theirs
+      this.coop!.sendKill(m.killer, m);
+      this.stats.kills++;
+    } else this.killReward(m.kind, m.size, m.elite, m.title);
+    this.monsterLoot(m);
+  }
+
+  /** Experience and skill points for a kill (yours, or reported by the co-op host). */
+  killReward(kind: MonsterKind, size: number, elite: boolean, title = MONSTERS[kind].name): void {
     this.stats.kills++;
     this.meta.records.kills++;
-    this.xp(killXp(m.kind, m.size, m.elite), m.title);
+    this.xp(killXp(kind, size, elite), title);
+    // skill points come from fighting too (v0.6)
+    const pts = addShards(this.hero, killShards(kind, size, elite));
+    if (pts) {
+      this.audio.levelUp();
+      this.floatAt(this.player.x, 2.2, this.player.z, `+${pts} SKILL POINT`, 'skill', true);
+      this.ui.hud.showBanner('SKILL POINT', 'Tap your hero portrait to spend it', 2.2);
+    }
+    this.ui.hud.shards(this.hero.shards ?? 0, KILL_SHARDS, this.hero.points);
+  }
+
+  private monsterLoot(m: Monster): void {
+    // and sometimes something rare (v0.6)
+    if (m.kind !== 'warden' && this.rng.next() < rareDropChance(m.size, m.elite) * this.heroK.drops) {
+      const kind = this.rng.pick(RARE_DROP);
+      this.items.add(kind, m.x + 0.4, m.z);
+      this.floatAt(m.x, 1.6, m.z, `RARE: ${ITEMS[kind].name}`, 'rare', true);
+      this.particles.emit(m.x, 0.8, m.z, 24, 0xc58bff, { speed: 2, up: 2, life: 1 });
+    }
     if (m.kind === 'warden') return;
     if (m.elite) {
       // the guard of a Rune Vault always drops something good (§4.3)
@@ -2060,6 +2189,7 @@ export class Game {
   }
 
   private monsterSound(kind: MonsterSound, m: Monster): void {
+    if (this.isHost) this.coop!.queueSound(kind, m.id);
     const d = Math.hypot(m.x - this.player.x, m.z - this.player.z);
     const steps = this.playerDist[m.cellY * this.floor.maze.w + m.cellX];
     // sound travels along corridors: use the path distance when it is longer
@@ -2395,11 +2525,11 @@ export class Game {
     const m = this.floor.maze;
     const cell = Math.floor(t.z / CELL) * m.w + Math.floor(t.x / CELL);
     const field = bfs(this.maze, [cell]);
-    this.monsters.hear(field, PLAYER.noiseGrenade, cell, this.maze);
+    this.hear(field, PLAYER.noiseGrenade, cell);
   }
 
   /** Break the interior wall nearest the blast if its surface is within 1 m (§9.3). */
-  private breachWall(x: number, z: number): void {
+  private breachWall(x: number, z: number, fromNet = false): void {
     const m = this.floor.maze;
     const cx = Math.floor(x / CELL);
     const cy = Math.floor(z / CELL);
@@ -2433,6 +2563,8 @@ export class Game {
     this.guideKey = '';
     this.minimap!.refresh();
     this.ui.toast('The blast broke through a wall!');
+    if (this.isHost) this.coop!.mazeChanged();
+    if (!fromNet && this.inCoop) this.coop!.breach(x, z);
   }
 
   // ---------- items, altar, exit ----------
@@ -2446,9 +2578,20 @@ export class Game {
       return;
     }
 
-    if (this.exit && Math.hypot(p.x - this.exit.x, p.z - this.exit.z) < 1.8) {
-      label = 'Descend ▼';
-      this.interaction = () => this.descend();
+    const mate = this.inCoop ? this.coop!.downedNear(p.x, p.z, 2) : null;
+    if (mate) {
+      label = `Revive ${mate.name} ✚`;
+      this.interaction = () => {
+        this.coop!.revive(mate.id);
+        mate.down = false;
+        this.avatar.oneShot('interact', 0.6);
+        this.audio.rune();
+        this.xp(15, 'revived a teammate');
+        this.ui.toast(`You pulled ${mate.name} back up`);
+      };
+    } else if (this.exit && Math.hypot(p.x - this.exit.x, p.z - this.exit.z) < 1.8) {
+      label = this.inCoop ? 'Descend with the team ▼' : 'Descend ▼';
+      this.interaction = () => (this.isGuest ? this.coop!.descend() : this.isHost ? this.teamDescend() : this.descend());
     } else if (this.altar && Math.hypot(p.x - this.altar.x, p.z - this.altar.z) < 2.7 && this.inv.runes > 0) {
       label = `Place rune${this.inv.runes > 1 ? 's' : ''} ◆`;
       this.interaction = () => this.placeRunes();
@@ -2554,9 +2697,16 @@ export class Game {
     this.xp(XP.chest, 'chest');
     this.meta.bump('chestsOpened');
     this.audio.pickup();
-    // 2 items of Uncommon tier or better, set down in front of the chest
-    const dx = p.x - c.x;
-    const dz = p.z - c.z;
+    this.ui.toast('The chest is open');
+    // co-op guest: the host puts the loot down
+    if (this.isGuest) this.coop!.toHost({ t: 'chest', cell: c.cell, x: p.x, z: p.z });
+    else this.chestLoot(c, p.x, p.z);
+  }
+
+  /** 2 items of Uncommon tier or better, set down in front of the chest (facing whoever opened it). */
+  private chestLoot(c: Chest, px: number, pz: number): void {
+    const dx = px - c.x;
+    const dz = pz - c.z;
     const d = Math.hypot(dx, dz) || 1;
     for (let i = 0; i < CHEST.items; i++) {
       const kind = rollItem(this.rng, { minTier: 'uncommon', rare: DIFFICULTY[this.difficulty].rare + 5, exclude: this.inv.satchel ? ['satchel'] : [] });
@@ -2564,10 +2714,19 @@ export class Game {
       this.items.add(kind, c.x + (dx / d) * 0.9 - (dz / d) * side, c.z + (dz / d) * 0.9 + (dx / d) * side, { touched: true });
     }
     this.particles.emit(c.x, 0.8, c.z, 16, 0xe9c46a, { speed: 1.5, up: 1.5, life: 1, gravity: -0.5 });
-    this.ui.toast('The chest is open');
   }
 
   private pickUp(it: WorldItem): void {
+    // co-op guest: ask the host first (two players must not take the same item)
+    if (this.isGuest) {
+      this.coop!.requestItem(it.id, this.time);
+      return;
+    }
+    if (this.takeItem(it)) this.items.remove(it);
+  }
+
+  /** Put a picked-up item where it belongs. False if there was no room after all. */
+  private takeItem(it: { kind: ItemKind; count: number; durability?: number; charge?: number }): boolean {
     const def = ITEMS[it.kind];
     const p = this.player;
     if (def.slot === 'instant') {
@@ -2597,12 +2756,12 @@ export class Game {
         this.tip('weapon-swap', 'Tap a weapon in your backpack to switch to it. Tap your weapon slot to put it away.');
       } else {
         const old = this.inv.equip(it.kind as WeaponKind, dur);
-        if (old) this.items.add(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability, touched: true });
+        if (old) this.dropWorld(old.kind as ItemKind, p.x + Math.sin(p.yaw) * 0.6, p.z + Math.cos(p.yaw) * 0.6, { durability: old.durability });
         this.ui.toast(`${def.icon} ${def.name} · ${def.hint}`);
         this.ui.hud.flashSlot(-1);
       }
     } else {
-      if (!this.inv.addToPack(it.kind, it.count, it.charge)) return;
+      if (!this.inv.addToPack(it.kind, it.count, it.charge)) return false;
       this.ui.hud.flashSlot(this.inv.pack.findIndex((s) => s?.kind === it.kind));
       if (it.kind === 'torch' && this.inv.torch <= 0) {
         this.inv.lightSpare();
@@ -2617,16 +2776,35 @@ export class Game {
     }
     if (it.kind !== 'rune' && it.kind !== 'lore') this.audio.pickup();
     this.avatar.oneShot('pickup', 0.45);
-    this.items.remove(it);
     this.updateObjective();
+    return true;
+  }
+
+  /** Set an item down in the world (a co-op guest asks the host to). */
+  private dropWorld(kind: ItemKind, x: number, z: number, o: { count?: number; durability?: number; charge?: number } = {}): void {
+    if (this.isGuest) this.coop!.toHost({ t: 'drop', kind, x, z, c: o.count ?? 1, du: o.durability ?? -1, ch: o.charge ?? -1 });
+    else this.items.add(kind, x, z, { ...o, touched: true });
   }
 
   private placeRunes(): void {
     const n = this.inv.takeRunes();
     if (!n) return;
-    this.runesPlaced = Math.min(3, this.runesPlaced + n);
-    this.altar!.place(n);
     this.xp(XP.runesPlaced * n, 'runes placed');
+    if (this.isGuest) {
+      // the host counts the runes; the altar lights up when its word comes back
+      this.coop!.toHost({ t: 'place', n });
+      this.avatar.oneShot('interact', 0.6);
+      return;
+    }
+    this.runesArrive(n);
+  }
+
+  /** Runes set into the altar (by you, or by a teammate in co-op). */
+  private runesArrive(n: number): void {
+    n = Math.min(n, 3 - this.runesPlaced);
+    if (n <= 0) return;
+    this.runesPlaced += n;
+    this.altar!.place(n);
     this.audio.rune();
     this.avatar.oneShot('interact', 0.6);
     this.particles.emit(this.altar!.x, 1.4, this.altar!.z, 30, 0x6f9dff, { speed: 2, life: 1.2, gravity: -1 });
@@ -2634,7 +2812,7 @@ export class Game {
       this.ui.hud.showBanner('THE ALTAR AWAKENS', 'The next Shift will open the way down', 4);
       vibrate([100, 60, 100, 60, 200]);
       // don't make the player wait long for that Shift
-      if (this.shiftPhase === 'calm' && this.shiftTimer > RUNES_DONE_SHIFT_SECONDS) {
+      if (this.shiftPhase === 'calm' && this.shiftTimer > RUNES_DONE_SHIFT_SECONDS && !this.isGuest) {
         this.shiftTimer = RUNES_DONE_SHIFT_SECONDS;
         this.resetShiftFlags();
       }
@@ -2815,15 +2993,7 @@ export class Game {
       } else if (g.charge < 10 && g.charge + dt >= 10) this.ui.toast('🥽 Goggle battery low');
     }
     if (this.compassT > 0) this.compassT = Math.max(0, this.compassT - dt);
-    // built-in night vision: drains while on (not while goggles do the job), refills while off
-    if (this.nightEyesOn && !g) {
-      this.nightEyes = Math.max(0, this.nightEyes - dt);
-      if (this.nightEyes <= 0) {
-        this.nightEyesOn = false;
-        this.ui.toast('Night vision drained: it refills while off');
-      }
-    } else if (!this.nightEyesOn) this.nightEyes = Math.min(NIGHT_EYES.seconds, this.nightEyes + dt * NIGHT_EYES.refill);
-    this.ui.hud.nightEyes(this.nightEyesOn, this.nightEyes / NIGHT_EYES.seconds, this.nightEyes >= NIGHT_EYES.minStart);
+
   }
 
   /** Hold a backpack slot: drop it. */
@@ -2833,7 +3003,7 @@ export class Game {
     if (!s) return;
     const p = this.player;
     this.inv.clearSlot(index);
-    this.items.add(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count, charge: s.charge, touched: true });
+    this.dropWorld(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count, charge: s.charge });
     this.ui.toast(`Dropped ${ITEMS[s.kind].name}`);
   }
 
@@ -2891,18 +3061,6 @@ export class Game {
     this.tip('jump', 'Jump over spike plates, dart plates and fire vents: traps cannot catch you in the air.');
   }
 
-  /** Built-in night vision (v0.5): green sight in the dark on a charge that refills while off. */
-  toggleNightEyes(): void {
-    if (this.state !== 'play') return;
-    if (!this.nightEyesOn && this.nightEyes < NIGHT_EYES.minStart) {
-      this.ui.toast('Night vision is recharging');
-      return;
-    }
-    this.nightEyesOn = !this.nightEyesOn;
-    this.audio.tick(this.nightEyesOn);
-    if (this.nightEyesOn) this.tip('nighteyes', 'Night vision drains while on and refills while off. Goggles see farther.');
-  }
-
   /** Crouch toggle (§8.1): slow, quiet, harder to spot. */
   toggleCrouch(): void {
     if (this.state !== 'play') return;
@@ -2938,7 +3096,7 @@ export class Game {
   }
 
   private descend(): void {
-    if (this.state !== 'play') return;
+    if (this.state !== 'play' && !(this.inCoop && (this.state === 'dead' || this.state === 'pause'))) return;
     this.state = 'transition';
     this.audio.descend();
     this.audio.setRumble(0);
@@ -2972,12 +3130,15 @@ export class Game {
    * The Rest Chamber (§17) between floors: health back by difficulty, then the next floor.
    * Called by the UI when the player leaves the chamber.
    */
-  leaveRest(next: number): void {
+  leaveRest(next: number, seed = randomSeed()): void {
     const p = this.player;
     const heal = DIFFICULTY[this.difficulty].restHeal;
     p.health = Number.isFinite(heal) ? Math.min(p.maxHealth, p.health + heal) : p.maxHealth;
-    this.startFloor(next);
-    this.saveRun();
+    // fallen in co-op: back on your feet for the new floor
+    if (p.health <= 0) p.health = p.maxHealth * 0.5;
+    if (this.isHost) this.coop!.floor(next, seed);
+    this.startFloor(next, seed);
+    if (!this.inCoop) this.saveRun();
     this.state = 'play';
     this.ui.setFade(false);
     this.ui.hud.showBanner(this.world.name.toUpperCase(), `Floor ${next} · ${next > WARDEN.finalFloor ? 'Endless: deeper, faster, more of the dead.' : this.world.tagline}`, 4.5);
@@ -3017,7 +3178,9 @@ export class Game {
     this.player.health = this.player.maxHealth;
     this.player.stamina = this.player.staminaMax;
     this.player.crouching = false;
-    this.startFloor(this.floorNo);
+    const seed = randomSeed();
+    if (this.isHost) this.coop!.floor(this.floorNo, seed);
+    this.startFloor(this.floorNo, seed);
     this.state = 'play';
     return true;
   }
@@ -3059,7 +3222,13 @@ export class Game {
   private makeNoise(radius: number): void {
     const m = this.maze;
     const r = (radius + (this.inv.runes > 0 ? PLAYER.noiseRunes : 0)) * this.heroK.noise;
-    this.monsters.hear(this.playerDist, r, this.player.cellY * m.w + this.player.cellX, m);
+    this.hear(this.playerDist, r, this.player.cellY * m.w + this.player.cellX);
+  }
+
+  /** Monsters within `radius` (along paths) of `cell` hear it; a co-op guest tells the host. */
+  private hear(field: Int32Array, radius: number, cell: number): void {
+    if (this.isGuest) this.coop!.toHost({ t: 'noise', cell, r: Math.round(radius * 10) / 10 });
+    else this.monsters.hear(field, radius, cell, this.maze);
   }
 
   private onKey(code: string, down: boolean): void {
@@ -3074,7 +3243,6 @@ export class Game {
     } else if (!down) return;
     else if (code === 'KeyE') this.interact();
     else if (code === 'KeyQ' && down) this.dash();
-    else if (code === 'KeyN') this.toggleNightEyes();
     else if (code === 'KeyV' && down) this.stoneSkin();
     else if (code === 'KeyX' || code === 'ControlLeft') this.toggleCrouch();
     else if (/^Digit[1-5]$/.test(code)) this.useSlot(Number(code.slice(-1)) - 1);
@@ -3095,6 +3263,7 @@ export class Game {
     const hud = this.ui.hud;
     const p = this.player;
     hud.xp(this.hero.level, this.hero.xp / xpToNext(this.hero.level), this.hero.points);
+    hud.shards(this.hero.shards ?? 0, KILL_SHARDS, this.hero.points);
     hud.vitals(p.health, p.maxHealth, (p.stamina / p.staminaMax) * 100, p.tired, p.exhausted, this.inv.torchLit || this.inv.torch <= 0 ? this.inv.torch : -1);
     hud.armor(this.inv.armor);
     const w = this.warden;
@@ -3180,7 +3349,7 @@ export class Game {
   private visionTarget(): number {
     if (this.state === 'title') return VISION.torch;
     if (this.inv.goggles) return VISION.goggles;
-    let v: number = this.nightEyesOn ? VISION.nightEyes : VISION.dark;
+    let v: number = VISION.dark;
     if (this.inv.weapon === 'firestick') v = Math.max(v, VISION.firestick);
     else if (this.inv.torchLit) v = Math.max(v, this.inv.torch >= 60 ? VISION.torch : VISION.embers + (VISION.torch - VISION.embers) * (this.inv.torch / 60));
     else if (this.inv.torch <= 0 && !this.inv.shield) v = VISION.dark + 0.5;
@@ -3209,7 +3378,7 @@ export class Game {
     fog.far = Math.min(cap, this.visionFar);
     fog.near = Math.min(fog.far * 0.3, 2.5);
     // night vision: green, bright ambient light, no colour
-    const nvOn = (this.inv.goggles || this.nightEyesOn) && this.state !== 'title' ? 1 : 0;
+    const nvOn = this.inv.goggles && this.state !== 'title' ? 1 : 0;
     this.nv += (nvOn - this.nv) * Math.min(1, dt * 5);
     fog.color.copy(DARK_FOG).lerp(NV_FOG, this.nv);
     (this.scene.background as THREE.Color).copy(fog.color);
@@ -3283,12 +3452,45 @@ export class Game {
       mask.setLight(poolSlot, pool.x, pool.z, pool.light, true);
     }
 
+    // co-op: the nearest teammate's torch borrows a slot too, so their light reaches you
+    let mateLight: { x: number; y: number; z: number } | null = null;
+    if (this.inCoop && this.lights.length > 2) {
+      let best = 30;
+      for (const l of this.coop!.lights()) {
+        const d = Math.hypot(l.x - p.x, l.z - p.z);
+        if (d < best) {
+          best = d;
+          mateLight = l;
+        }
+      }
+    }
+    const mateSlot = mateLight ? this.lights.length - 2 : -1;
+    if (mateSlot !== this.mateSlot) {
+      if (this.mateSlot > 0) {
+        this.lights[this.mateSlot].intensity = 0;
+        this.lights[this.mateSlot].color.copy(this.sconceColor);
+        this.lightTarget[this.mateSlot] = 0;
+      }
+      this.mateSlot = mateSlot;
+      this.lastPlayerCell = -1;
+    }
+    if (mateLight && mateSlot > 0) {
+      const l = this.lights[mateSlot];
+      this.slotSconce[mateSlot] = -1;
+      l.position.set(mateLight.x, mateLight.y, mateLight.z);
+      l.distance = TORCH_RADIUS;
+      l.decay = LIGHT_DECAY;
+      l.color.setHex(0xfff0e4);
+      l.intensity = 3 * flicker;
+      mask.setLight(mateSlot, mateLight.x, mateLight.z, TORCH_RADIUS, true, true);
+    }
+
     // other slots: nearest wall sconces by path distance, re-picked when the player changes cell
     const cell = p.cellY * maze.w + p.cellX;
     if (cell !== this.lastPlayerCell && this.lights.length > 1) {
       this.lastPlayerCell = cell;
       bfs(maze, [cell], 7, this.sconceDist);
-      const sconceSlots = this.lights.length - 1 - (this.poolSlot > 0 ? 1 : 0);
+      const sconceSlots = this.lights.length - 1 - (this.poolSlot > 0 ? 1 : 0) - (this.mateSlot > 0 ? 1 : 0);
       const wanted = view.sconces
         .map((s, i) => ({ i, d: this.sconceDist[s.cell] }))
         .filter((s) => s.d >= 0 && view.isSconceLit(s.i))
@@ -3300,7 +3502,7 @@ export class Game {
       }
       for (const sc of wanted) {
         if (this.slotSconce.includes(sc)) continue;
-        const free = this.slotSconce.findIndex((v, slot) => slot > 0 && slot !== this.poolSlot && v === -1);
+        const free = this.slotSconce.findIndex((v, slot) => slot > 0 && slot !== this.poolSlot && slot !== this.mateSlot && v === -1);
         if (free > 0) {
           this.slotSconce[free] = sc;
           const f = view.sconces[sc].flame;
@@ -3310,7 +3512,7 @@ export class Game {
         }
       }
       for (let slot = 1; slot < this.lights.length; slot++) {
-        if (slot === this.poolSlot) continue;
+        if (slot === this.poolSlot || slot === this.mateSlot) continue;
         this.lightTarget[slot] = this.slotSconce[slot] === -1 ? 0 : 3;
         const sc = this.slotSconce[slot];
         if (sc === -1) mask.setLight(slot, 0, 0, 0, false);
@@ -3318,7 +3520,7 @@ export class Game {
       }
     }
     for (let slot = 1; slot < this.lights.length; slot++) {
-      if (slot === this.poolSlot) continue;
+      if (slot === this.poolSlot || slot === this.mateSlot) continue;
       const l = this.lights[slot];
       const target = this.lightTarget[slot] * (0.9 + Math.sin(this.time * 11 + slot * 2.3) * 0.07);
       l.intensity += (target - l.intensity) * Math.min(1, dt * 4);
@@ -3397,6 +3599,282 @@ export class Game {
   }
 
   /** Debug/test hooks. */
+  // ---------- co-op (v0.6, §12) ----------
+
+  get inCoop(): boolean {
+    return !!this.coop?.started && this.coop.net.active;
+  }
+
+  get isHost(): boolean {
+    return this.inCoop && this.coop!.role === 'host';
+  }
+
+  get isGuest(): boolean {
+    return this.inCoop && this.coop!.role === 'client';
+  }
+
+  /** Players in this game (1 solo). */
+  get players(): number {
+    return this.inCoop ? this.coop!.count : 1;
+  }
+
+  /** Dead in co-op with a teammate still standing: the camera follows them. */
+  get spectating(): boolean {
+    return this.inCoop && this.state === 'dead' && !!this.coop!.spectateTarget();
+  }
+
+  /** Join the co-op layer: the network, and puppets for the monsters on a guest's phone. */
+  attachCoop(coop: Coop): void {
+    this.coop = coop;
+    coop.attach(this, this.clipList);
+    this.remoteHandlers = {
+      hit: (m, amount, type, fx, fz, kb) => coop.toHost({ t: 'hit', id: m.id, a: Math.round(amount * 10) / 10, ty: type, fx, fz, kb }),
+      ignite: (m, dps, seconds) => {
+        // fire pools touch a monster every frame: tell the host at most twice a second
+        const last = this.igniteSent.get(m.id) ?? -1;
+        if (this.time - last < 0.5) return;
+        this.igniteSent.set(m.id, this.time);
+        coop.toHost({ t: 'ignite', id: m.id, dps, s: seconds });
+      },
+    };
+  }
+
+  private updateCoop(dt: number): void {
+    const coop = this.coop!;
+    coop.update(dt);
+    if (this.state === 'dead') {
+      // watch a teammate who is still standing
+      const t = coop.spectateTarget();
+      if (t) {
+        const p = this.player;
+        p.x += (t.sx - p.x) * Math.min(1, dt * 4);
+        p.z += (t.sz - p.z) * Math.min(1, dt * 4);
+        let dy = t.syaw - p.yaw;
+        dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        p.yaw += dy * Math.min(1, dt * 3);
+      }
+      if (this.isHost && !this.wipeSent && coop.checkWipe(true)) {
+        this.wipeSent = true;
+        this.teamWiped();
+      }
+    }
+  }
+
+  selfSnapshot() {
+    const p = this.player;
+    return {
+      x: p.x,
+      z: p.z,
+      y: p.y,
+      yaw: p.yaw,
+      speed: p.speed,
+      sprint: p.sprinting,
+      back: p.backwards,
+      crouch: p.crouching,
+      torch: this.inv.torchLit && !this.inv.shield && !this.inv.goggles && this.inv.torchUp,
+      down: this.downed > 0,
+      dead: this.state === 'dead' || (!p.alive && this.downed <= 0),
+      weapon: this.inv.weapon,
+      hp: p.health,
+      max: p.maxHealth,
+    };
+  }
+
+  makeTeammate(): { avatar: PlayerAvatar; torch: HandTorch } {
+    const torch = new HandTorch(this.glowTex, { viewModel: false });
+    torch.setBloom(!!this.post?.enabled);
+    const avatar = new PlayerAvatar(this.models, this.art, torch);
+    return { avatar, torch };
+  }
+
+  // host side
+
+  worldSnapshot(clips: string[]): Msg {
+    return {
+      t: 'snap',
+      f: this.floorNo,
+      tm: Math.round(this.shiftTimer * 10) / 10,
+      ph: this.shiftPhase === 'moving' ? 1 : 0,
+      si: this.shiftIndex,
+      rp: this.runesPlaced,
+      ex: this.exit ? this.exit.cell : -1,
+      cr: [...this.cracked],
+      cd: this.crackedDark ? 1 : 0,
+      m: this.monsters.snapshot(clips),
+    };
+  }
+
+  monsterById(id: number): Monster | undefined {
+    return this.monsters.list.find((m) => m.id === id && m.alive);
+  }
+
+  hitMonster(m: Monster, amount: number, type: DamageType, fx: number, fz: number, kb: number, by: string): void {
+    if (!Number.isFinite(amount) || amount < 0) return;
+    m.killer = by;
+    this.monsters.damage(m, Math.min(amount, 400), type, fx, fz, Math.min(Math.max(0, kb), 6));
+    if (!m.alive) return;
+    this.particles.emit(m.x, m.height * 0.6, m.z, 8, 0xd8d0c0, { speed: 2.5, life: 0.5 });
+  }
+
+  igniteMonster(m: Monster, dps: number, seconds: number, by: string): void {
+    m.killer = by;
+    this.monsters.ignite(m, Math.min(dps, 40), Math.min(seconds, 10));
+  }
+
+  takeItemFor(id: number): Msg | null {
+    const it = this.items.list.find((i) => i.id === id);
+    if (!it) return null;
+    const msg = { t: 'got', id, kind: it.kind, count: it.count, du: it.durability ?? -1, ch: it.charge ?? -1 };
+    this.items.remove(it);
+    return msg;
+  }
+
+  dropItem(kind: ItemKind, x: number, z: number, count: number, durability: number, charge: number): void {
+    if (!ITEMS[kind] || !Number.isFinite(x) || !Number.isFinite(z)) return;
+    this.items.add(kind, x, z, { count: Math.max(1, count | 0), durability: durability >= 0 ? durability : undefined, charge: charge >= 0 ? charge : undefined, touched: true });
+  }
+
+  itemRows(): (number | string)[][] {
+    return this.items.rows();
+  }
+
+  itemVersion(): number {
+    return this.items.version;
+  }
+
+  openedChests(): number[] {
+    return this.chests.list.filter((c) => c.opened).map((c) => c.cell);
+  }
+
+  openChestFor(cell: number, x: number, z: number): void {
+    const c = this.chests.list.find((o) => o.cell === cell);
+    if (!c || c.opened) return;
+    c.opened = true;
+    if (this.opening === c) this.opening = null;
+    this.chestLoot(c, x, z);
+  }
+
+  placeRunesFor(n: number): void {
+    this.runesArrive(n);
+  }
+
+  /** Everyone goes down the stairs together. */
+  teamDescend(): void {
+    if (this.state === 'transition' || this.state === 'title') return;
+    this.coop?.descend();
+    this.descend();
+  }
+
+  noiseAt(cell: number, radius: number): void {
+    const m = this.maze;
+    if (!(cell >= 0 && cell < m.w * m.h) || !Number.isFinite(radius)) return;
+    this.monsters.hear(bfs(m, [cell]), Math.min(radius, 40), cell, m);
+  }
+
+  breach(x: number, z: number): void {
+    if (Number.isFinite(x) && Number.isFinite(z)) this.breachWall(x, z, true);
+  }
+
+  revived(): void {
+    if (this.downed <= 0 || this.state !== 'play') return;
+    this.getUp(this.player.maxHealth * 0.4);
+    this.ui.hud.showBanner('REVIVED', 'A teammate pulled you back up', 2.5);
+  }
+
+  // guest side
+
+  applyWorld(msg: Msg, clips: string[]): void {
+    if (msg.f !== this.floorNo || this.state === 'transition') return;
+    this.monsters.applySnapshot(msg.m, clips, this.maze);
+    if (this.shiftPhase === 'calm' && !msg.ph) {
+      // the host's clock rules; a jump up means a new countdown began
+      if (msg.tm > this.shiftTimer + 5) this.resetShiftFlags();
+      if (Math.abs(msg.tm - this.shiftTimer) > 0.6) this.shiftTimer = msg.tm;
+    }
+    if (msg.rp > this.runesPlaced) this.runesArrive(msg.rp - this.runesPlaced);
+    if (msg.ex >= 0 && (!this.exit || this.exit.cell !== msg.ex)) this.openExitAt(msg.ex);
+    else if (msg.ex < 0 && this.exit && this.shiftPhase === 'calm') {
+      this.exit.dispose();
+      this.exit = null;
+    }
+    if (this.shiftFlags.bell) {
+      const cr = msg.cr as number[];
+      if (cr.length !== this.cracked.size || cr.some((c) => !this.cracked.has(c))) {
+        this.cracked = new Set(cr);
+      }
+    }
+  }
+
+  applyItems(rows: (number | string)[][]): void {
+    this.items.applyRows(rows);
+    this.updateObjective();
+  }
+
+  applyChests(cells: number[]): void {
+    for (const c of this.chests.list) if (cells.includes(c.cell)) c.opened = true;
+  }
+
+  gotItem(msg: Msg): void {
+    const local = this.items.list.find((i) => i.id === msg.id);
+    if (local) this.items.remove(local);
+    const it = { kind: msg.kind as ItemKind, count: +msg.count || 1, durability: msg.du >= 0 ? +msg.du : undefined, charge: msg.ch >= 0 ? +msg.ch : undefined };
+    if (!ITEMS[it.kind]) return;
+    // no room any more: put it back down
+    if (!this.takeItem(it)) this.dropWorld(it.kind, this.player.x, this.player.z, it);
+  }
+
+  hurtByHost(dmg: number, x: number, z: number, info: HitInfo | undefined, name: string): void {
+    if (!Number.isFinite(dmg)) return;
+    this.takeMonsterHit(Math.min(dmg, 200), { x, z }, name || 'monster', info);
+  }
+
+  hostShift(index: number): void {
+    if (this.shiftPhase === 'moving' || this.state === 'transition') return;
+    if (index !== this.shiftIndex + 1) this.shiftNext = null;
+    this.shiftIndex = index - 1;
+    this.shiftTimer = 0;
+    this.beginShift();
+  }
+
+  hostDescend(): void {
+    this.descend();
+  }
+
+  playMonsterSound(kind: MonsterSound, id: number): void {
+    const m = this.monsters.list.find((o) => o.id === id);
+    if (m) this.monsterSound(kind, m);
+  }
+
+  // both
+
+  startCoopRun(difficulty: Difficulty, kit: KitName, floor: number, seed: number): void {
+    this.newGame(difficulty, kit, floor, seed);
+    this.state = 'play';
+    this.ui.coopEvent?.('start');
+  }
+
+  coopFloor(n: number, seed: number): void {
+    if (this.state === 'dead') {
+      // the team tries the floor again: back to what you entered it with
+      if (this.checkpoint) this.inv.load(this.checkpoint);
+      this.player.health = this.player.maxHealth;
+      this.player.stamina = this.player.staminaMax;
+      this.startFloor(n, seed);
+    } else this.leaveRest(n, seed);
+    this.state = 'play';
+    this.ui.setFade(false);
+    this.ui.coopEvent?.('floor');
+  }
+
+  teamWiped(): void {
+    this.ui.coopEvent?.('wipe');
+    window.setTimeout(() => this.ui.onDeath({ floor: this.floorNo, retries: this.retries, stats: { ...this.stats }, difficulty: this.difficulty }), 1200);
+  }
+
+  runEnded(): void {
+    this.ui.coopEvent?.('end');
+  }
+
   get playerCell(): [number, number] {
     return [Math.floor(this.player.x / CELL), Math.floor(this.player.z / CELL)];
   }

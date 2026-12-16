@@ -73,7 +73,7 @@ function weightedPick(m: Maze, rng: Rng, cells: number[]): number {
 /**
  * Loose items for a new floor. The first is always a Baseball Bat a few steps from the start,
  * so nobody has to fight with bare fists for long, and every floor has at least one spare Torch
- * and one pair of Night Goggles somewhere further out.
+ * and Night Goggles one or two steps from the start (v0.6).
  */
 export function placeItems(floor: Floor, seed: number, count: number, taken = new Set<number>(), o: RollOptions = {}): ItemSpawn[] {
   const m = floor.maze;
@@ -89,7 +89,8 @@ export function placeItems(floor: Floor, seed: number, count: number, taken = ne
   };
   place('bat', (c) => fromSpawn[c] >= 3 && fromSpawn[c] <= 7);
   place('torch', (c) => fromSpawn[c] >= 6);
-  place('goggles', (c) => fromSpawn[c] >= 8);
+  // night vision near the start (v0.6 play-test request): goggles one or two steps away
+  place('goggles', (c) => fromSpawn[c] >= 1 && fromSpawn[c] <= 2);
   out.push(...scatterItems(m, rng, count - out.length, taken, (c) => fromSpawn[c] >= 3, o));
   return out;
 }

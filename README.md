@@ -3,12 +3,13 @@
 A co-op survival-horror labyrinth game for Android: a dark stone maze whose walls **shift every 5 minutes**.
 Stand on a glowing crossroads sigil or get crushed. The full design is in [GAME_DESIGN.md](GAME_DESIGN.md).
 
-**Status:** the complete solo game of Phases 1–5 (the Stone Catacombs look on every floor). What matches the plan
-and what is missing: [STATUS.md](STATUS.md).
+**Status (v0.6):** the complete solo game, six worlds, levels and skills, and **co-op for 2–4 players** with chat and
+voice. What matches the plan and what is missing: [STATUS.md](STATUS.md).
+- **co-op (v0.6):** one phone hosts and shows a 5-letter room code, up to 3 friends join with it over the internet. Same labyrinth for everyone, shared runes, monsters hunt whoever is nearest, revive downed teammates, descend as a team. Team chat with quick messages, and voice chat (🎤).
 - **main menu** with Continue (saved at the start of each floor), New run (4 difficulties, 6 starting kits unlocked by depth), How to play, Records
 - the **Shift**: a 5-minute timer (3:00 for the very first one), rumble and bell warnings, walls sink and rise into a new layout, crush pillars in every corridor; from Floor 3 some sigils are cracked and go dark
 - **3 Rune Stones** in far dead-end vaults (one is guarded), the **Rune Altar**, then a **stairway** down after the next Shift; a **Rest Chamber** with a **Swap Shrine** between floors; escape after Floor 6, then Endless
-- **light decides how far you see**: about 4 m in the dark, 9 m with a torch, 14 m with the Fire Stick, 18 m (green) with Night Goggles
+- **light decides how far you see**: about 4 m in the dark, 9 m with a torch, 18 m (green) with Night Goggles, 24 m (6 blocks) with the Fire Stick
 - **skeleton monsters bigger than you** that hear, see, chase, flee fire and guard posts; **the Warden** hunts by sound from Floor 3, and guards the last exit
 - **dungeon traps**: spike plates, dart walls, falling rocks and fire vents, re-set at every Shift (they hurt skeletons too)
 - 19 item kinds in 3 tiers: bat, sword, fire stick, grenade, flare, medkit, herbs, torch, flint, night goggles, chalk, compass, map scroll, satchel, leather vest, wooden shield, phoenix feather, lore stones; stone chests in dead ends
@@ -28,7 +29,6 @@ and what is missing: [STATUS.md](STATUS.md).
 | Right side: drag to look | Drag the mouse on the right half |
 | ⚔ button: tap to attack, hold 0.6 s for a heavy attack | F (hold for heavy) |
 | JUMP button: jump over floor traps | Space |
-| NIGHT button: built-in night vision (drains while on, refills while off) | N |
 | 💣 / 🔥 button: hold to aim (drag to turn), release to throw, release on ✖ to cancel | G (hold, release) |
 | Blue action button (appears when there is something to do): pick up, swap weapon, place runes, descend | E |
 | Backpack slots: tap to use (medkit, goggles, chalk, compass…), hold to drop. Tap a grenade or flare to pick what the throw button throws | 1–5 |
@@ -36,7 +36,8 @@ and what is missing: [STATUS.md](STATUS.md).
 | 📷 button: FPP / TPP (long-press: swap shoulder) | C |
 | Dash button (after you learn Agility): quick dodge, briefly untouchable | Q |
 | Stone Skin button (after you learn Invincibility): a few seconds of no damage | V |
-| **LV** badge (top left): open the Hero screen and spend skill points (pauses the game) | |
+| **Hero portrait / LV** badge (top left): open the Hero screen and spend skill points. The ring around the portrait fills with kills; a badge shows unspent points | |
+| Co-op only: 💬 team chat (quick messages or type), 🎤 voice on / mute, team list with health under your bars | |
 | RUN button: tap to keep running · ⚙ settings and pause (also the Android Back button) | |
 | Minimap: tap for the full map, tap again to close | |
 
@@ -48,6 +49,15 @@ and what is missing: [STATUS.md](STATUS.md).
 5. Watch the floor: darker plates, hissing grates and dusty ceilings are traps. Keep a light: without one you see almost nothing.
 6. Level up from kills, runes and shifts, then tap the **LV** badge to raise skills. Hit monsters from behind before they notice you (no **?** or **!** above them) for a backstab.
 7. From Floor 3 the **Warden** hunts by sound. It can only be stunned until Floor 6, where it guards the way out.
+8. Night goggles lie near the start of every floor (one pair per player in co-op): pick them up and tap them for green night vision.
+
+### Co-op
+1. Everyone opens **Co-op** from the main menu. One player taps **Host a game** and reads out the 5-letter code.
+2. The others type the code and tap **Join**. The host picks the difficulty and taps **Start**.
+3. The host's phone runs the monsters, the items and the Shift timer, so the host should have the steadiest connection.
+4. At 0 health you are **downed for 30 s**: a teammate walks up and taps **Revive**. If nobody does, you fall and watch your team until it reaches the next floor. If the whole team falls, the host restarts the floor.
+5. Anyone at the stairway can take the whole team down; whoever is standing on it when the Shift hits goes down with everyone.
+6. Every phone needs the internet. Rooms are found through the free PeerJS service; game data and voice go directly between phones.
 
 ## Develop
 ```bash

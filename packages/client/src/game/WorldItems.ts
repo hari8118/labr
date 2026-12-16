@@ -25,10 +25,41 @@ export class WorldItems {
   readonly group = new THREE.Group();
   list: WorldItem[] = [];
   private nextId = 1;
+  /** Bumped whenever the list changes (co-op hosts send it to guests). */
+  version = 0;
 
   constructor(private art: ItemArt) {}
 
-  add(kind: ItemKind, x: number, z: number, opts: { count?: number; durability?: number; charge?: number; touched?: boolean } = {}): WorldItem {
+  /** Co-op: the items as plain rows [id, kind, x×100, z×100, count, durability, charge, touched]. */
+  rows(): (number | string)[][] {
+    return this.list.map((i) => [i.id, i.kind, Math.round(i.x * 100), Math.round(i.z * 100), i.count, i.durability ?? -1, i.charge ?? -1, i.touched ? 1 : 0]);
+  }
+
+  /** Co-op guest: make the items match the host's list. */
+  applyRows(rows: (number | string)[][]): void {
+    const keep = new Set<number>();
+    for (const r of rows) {
+      const [id, kind, x100, z100, count, dur, charge, touched] = r as [number, ItemKind, number, number, number, number, number, number];
+      keep.add(id);
+      const it = this.list.find((i) => i.id === id);
+      const x = x100 / 100;
+      const z = z100 / 100;
+      if (it && it.kind === kind) {
+        if (it.x !== x || it.z !== z) {
+          it.x = x;
+          it.z = z;
+          it.obj.position.set(x, 0, z);
+        }
+        it.count = count;
+        continue;
+      }
+      if (it) this.remove(it);
+      this.add(kind, x, z, { id, count, durability: dur >= 0 ? dur : undefined, charge: charge >= 0 ? charge : undefined, touched: !!touched });
+    }
+    for (const it of [...this.list]) if (!keep.has(it.id)) this.remove(it);
+  }
+
+  add(kind: ItemKind, x: number, z: number, opts: { count?: number; durability?: number; charge?: number; touched?: boolean; id?: number } = {}): WorldItem {
     const obj = new THREE.Group();
     const mesh = this.art.mesh(kind);
     if (LYING.includes(kind)) {
@@ -52,7 +83,7 @@ export class WorldItems {
     obj.rotation.y = Math.random() * Math.PI * 2;
     this.group.add(obj);
     const it: WorldItem = {
-      id: this.nextId++,
+      id: opts.id ?? this.nextId++,
       kind,
       x,
       z,
@@ -65,6 +96,7 @@ export class WorldItems {
       phase: Math.random() * 6,
     };
     this.list.push(it);
+    this.version++;
     return it;
   }
 
@@ -81,6 +113,7 @@ export class WorldItems {
     it.x = ((cell % maze.w) + 0.5) * CELL + (Math.random() - 0.5) * 2.2;
     it.z = (Math.floor(cell / maze.w) + 0.5) * CELL + (Math.random() - 0.5) * 2.2;
     it.obj.position.set(it.x, 0, it.z);
+    this.version++;
   }
 
   remove(it: WorldItem): void {
@@ -91,6 +124,7 @@ export class WorldItems {
       if (s.isSprite) s.material.dispose();
     });
     this.list = this.list.filter((i) => i !== it);
+    this.version++;
   }
 
   clear(): void {

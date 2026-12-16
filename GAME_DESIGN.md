@@ -1,5 +1,5 @@
 # LABYRINTH DUNGEON — Final Game Design & Implementation Document
-**Version 1.3** · 16 Dec 2026 · Replaces PLAN.md v1–v3 · v1.3 adds built-in night vision (13 m, 60 s charge), jump (clears floor traps), a labelled Run button, a 24 m fire stick light, baked contact shading and softer light falloff · v1.2 added the cinematic graphics pass (bloom, colour grading, animated fire, four quality tiers that step up and down by themselves, §20.2), smooth animated UI, and the skill tree with Dash and Stone Skin (§17.1) · v1.1 added the play-test changes: grey mountain stone, light decides how far you see (§9.4), night goggles and torches as spawns, monsters bigger than the player (§11.2), dungeon traps (§4.5) and screen scaling for every Android phone and tablet (§20.9)
+**Version 1.4** · 16 Dec 2026 · Replaces PLAN.md v1–v3 · v1.4 builds co-op as host-run peer-to-peer (§12.0), replaces built-in night vision with goggles near the start, and adds rare kill drops and skill points from kills (§17.1) · v1.3 added built-in night vision (13 m, 60 s charge), jump (clears floor traps), a labelled Run button, a 24 m fire stick light, baked contact shading and softer light falloff · v1.2 added the cinematic graphics pass (bloom, colour grading, animated fire, four quality tiers that step up and down by themselves, §20.2), smooth animated UI, and the skill tree with Dash and Stone Skin (§17.1) · v1.1 added the play-test changes: grey mountain stone, light decides how far you see (§9.4), night goggles and torches as spawns, monsters bigger than the player (§11.2), dungeon traps (§4.5) and screen scaling for every Android phone and tablet (§20.9)
 Status: this is the baseline the game will be built from. It becomes final once the open decisions in §29 are answered.
 
 | Part | Contents |
@@ -514,6 +514,12 @@ Heavy attack = hold Attack for 0.6 s: ×1.8 damage, ×2 stamina, extra knockback
 ---
 
 ## 12. Co-op multiplayer (gameplay)
+
+### 12.0 What v0.6 builds
+- **Network:** the host's phone runs the world (monsters, items, chests, runes, Shift timer, exit) and talks directly to each guest over WebRTC (PeerJS). The free PeerJS broker only introduces the phones. Snapshots 12/s; the maze and Shift layouts come from the floor seed. Voice is a WebRTC mesh between all players.
+- **Lobby:** Host a game → 5-letter code; Join with the code; the host picks difficulty and starts (2–4 players).
+- **Rules built:** shared runes and altar; monsters hunt the nearest player; kills credit the killer (XP and kill shards); one pair of goggles per player near the start; downed 30 s with tap-to-revive (40% health); a fallen player spectates and returns on the next floor; anyone can take the team down the stairs; team wipe → the host retries the floor (retries by difficulty); monster count ×1.5 per extra player.
+- **Not built yet:** Quick Match, late join, host migration, Spirit form, giving items, co-op puzzles, HP scaling, a TURN relay for strict mobile networks.
 
 ### 12.1 Rooms and lobby
 - **Create Room** → 6-letter code (no confusable letters like O/0 or I/1) plus a share link (WhatsApp etc.).

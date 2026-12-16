@@ -24,7 +24,7 @@ import {
   WARDEN,
   type Rng,
 } from '@ld/shared';
-import { Avatar, type Body } from '../entities/Avatar';
+import { Avatar, type Body, type PlayOptions } from '../entities/Avatar';
 import { PROC_HEIGHT, RabbitBody, SpiderBody } from '../entities/ProcBody';
 import { HEIGHT, Models, type PropName } from '../assets/Models';
 
@@ -52,6 +52,10 @@ type State =
   | 'tired'
   | 'kite';
 
+/** Fixed orders for co-op snapshots (indices go over the network). */
+const STATE_ORDER: State[] = ['rise', 'guard', 'idle', 'wander', 'investigate', 'chase', 'attack', 'stagger', 'flee', 'roar', 'charge', 'stunned', 'retreat', 'dead', 'lurk', 'drop', 'aim', 'blink', 'summon', 'tired', 'kite'];
+const KIND_ORDER: MonsterKind[] = ['crawler', 'stalker', 'knight', 'warden', 'spider', 'witch', 'mummy', 'brute', 'archer', 'rabbit'];
+
 /** A fire monsters may fear: a burning pool, a flare, the fire stick in the player's hand. */
 export interface FireSpot {
   x: number;
@@ -59,7 +63,20 @@ export interface FireSpot {
   r: number;
 }
 
+/** A player monsters can hunt (co-op, v0.6): the local hero or a teammate. */
+export interface MonsterTarget {
+  id: string;
+  x: number;
+  z: number;
+  alive: boolean;
+  seeRange: number;
+  /** Steps from this player's cell to every cell. */
+  dist: Int32Array;
+}
+
 export interface MonsterWorld {
+  /** Every player (co-op). Each monster hunts the nearest; px/pz/playerDist are then per monster. */
+  targets?: MonsterTarget[];
   maze: Maze;
   /** Steps from the player's cell to every cell (the chase flow field, §19.6). */
   playerDist: Int32Array;
@@ -102,7 +119,8 @@ export interface HitInfo {
 }
 
 export interface MonsterEvents {
-  attackPlayer(m: Monster, damage: number, info?: HitInfo): void;
+  /** `target`: which player (co-op); empty = the local one. */
+  attackPlayer(m: Monster, damage: number, info?: HitInfo, target?: string): void;
   sound(kind: MonsterSound, m: Monster): void;
   died(m: Monster): void;
   /** The Warden was beaten down (stunned) or killed. */
@@ -191,6 +209,19 @@ export class Monster {
   sinking = 0;
   /** Current walking speed (drives the animation). */
   moveSpeed = 0;
+  /** Co-op: the player this monster hunts, and who landed the killing blow. */
+  targetId = '';
+  killer = '';
+  /** The clip it plays, for co-op guests (sent in snapshots). */
+  clip = '';
+  clipOnce = false;
+  clipTs = 1;
+  clipSeq = 0;
+  /** Co-op guest: a puppet moved by the host's snapshots. */
+  puppet = false;
+  tx = 0;
+  tz = 0;
+  tyaw = 0;
   /** Seconds spent far from the player, out of sight (recycled after a while, §11.4). */
   farFor = 0;
   recycled = false;
@@ -305,6 +336,8 @@ export class Monsters {
   private shots: Projectile[] = [];
   /** How many chasers stand in each cell (flanking: the next one tries another way). */
   private crowd = new Map<number, number>();
+  /** Co-op guest: where hits on puppets go (to the host). */
+  remote: { hit(m: Monster, amount: number, type: DamageType, fx: number, fz: number, kb: number): void; ignite(m: Monster, dps: number, seconds: number): void } | null = null;
 
   constructor(
     private models: Models,
@@ -315,11 +348,12 @@ export class Monsters {
     kind: MonsterKind,
     cell: number,
     maze: Maze,
-    opts: { rise?: boolean; elite?: boolean; guard?: boolean; yaw?: number; size?: number; pack?: number; lurk?: boolean } = {},
+    opts: { rise?: boolean; elite?: boolean; guard?: boolean; yaw?: number; size?: number; pack?: number; lurk?: boolean; id?: number } = {},
   ): Monster {
     const x = ((cell % maze.w) + 0.5) * CELL;
     const z = (Math.floor(cell / maze.w) + 0.5) * CELL;
-    const m = new Monster(this.nextId++, kind, this.models, x, z, maze.w * maze.h);
+    const m = new Monster(opts.id ?? this.nextId++, kind, this.models, x, z, maze.w * maze.h);
+    this.record(m);
     m.yaw = opts.yaw ?? Math.random() * Math.PI * 2;
     // a random size (§11.5), kept under the ceiling
     const roll = opts.size ?? rollMonsterSize(kind, Math.random(), Math.random());
@@ -354,6 +388,110 @@ export class Monsters {
     this.group.add(m.avatar.root);
     this.list.push(m);
     return m;
+  }
+
+  /** Remember the clip each monster plays so the host can send it to co-op guests. */
+  private record(m: Monster): void {
+    const body = m.avatar;
+    const play = body.play.bind(body);
+    body.play = (name: string, o: PlayOptions = {}) => {
+      if (name !== body.current || o.restart) m.clipSeq = (m.clipSeq + 1) & 255;
+      m.clip = name;
+      m.clipOnce = !!o.once;
+      m.clipTs = o.timeScale ?? 1;
+      play(name, o);
+    };
+  }
+
+  // ---------- co-op guests: puppets that follow the host's snapshots ----------
+
+  /** Snapshot row: [id, kind, size×100, x×100, z×100, yaw×100, state, hp%, elite, clip, once, ts×100, seq]. */
+  snapshot(clips: string[]): number[][] {
+    const out: number[][] = [];
+    for (const m of this.list) {
+      out.push([
+        m.id,
+        KIND_ORDER.indexOf(m.kind),
+        Math.round(m.size * 100),
+        Math.round(m.x * 100),
+        Math.round(m.z * 100),
+        Math.round(m.yaw * 100),
+        STATE_ORDER.indexOf(m.state),
+        Math.round((Math.max(0, m.hp) / m.maxHp) * 100),
+        m.elite ? 1 : 0,
+        Math.max(0, clips.indexOf(m.clip)),
+        m.clipOnce ? 1 : 0,
+        Math.round(m.clipTs * 100),
+        m.clipSeq,
+      ]);
+    }
+    return out;
+  }
+
+  /** Make the puppets match a host snapshot. */
+  applySnapshot(rows: number[][], clips: string[], maze: Maze): void {
+    const seen = new Set<number>();
+    for (const r of rows) {
+      const [id, ki, size100, x100, z100, yaw100, si, hp, elite, ci, once, ts100, seq] = r;
+      const kind = KIND_ORDER[ki];
+      if (!kind) continue;
+      seen.add(id);
+      let m = this.list.find((o) => o.id === id);
+      if (!m) {
+        const cell = Math.floor(z100 / 100 / CELL) * maze.w + Math.floor(x100 / 100 / CELL);
+        m = this.spawn(kind, Math.max(0, Math.min(maze.w * maze.h - 1, cell)), maze, { id, size: size100 / 100, yaw: yaw100 / 100 });
+        m.puppet = true;
+        m.elite = !!elite;
+        m.x = m.tx = x100 / 100;
+        m.z = m.tz = z100 / 100;
+        m.clipSeq = -1;
+      }
+      m.tx = x100 / 100;
+      m.tz = z100 / 100;
+      m.tyaw = yaw100 / 100;
+      const st = STATE_ORDER[si] ?? 'idle';
+      if (st !== m.state) m.set(st);
+      m.hp = (hp / 100) * m.maxHp;
+      const clip = clips[ci];
+      if (clip && seq !== m.clipSeq) {
+        m.clipSeq = seq;
+        m.avatar.play(clip, { once: !!once, timeScale: ts100 / 100, restart: true, fade: 0.12 });
+        m.clipSeq = seq;
+      } else if (clip) m.avatar.play(clip, { timeScale: ts100 / 100 });
+    }
+    const gone = this.list.filter((m) => !seen.has(m.id));
+    if (gone.length) {
+      gone.forEach((m) => this.removeMonster(m));
+      this.list = this.list.filter((m) => !gone.includes(m));
+    }
+  }
+
+  /** Move puppets smoothly toward their last known place. */
+  updatePuppets(dt: number, w: MonsterWorld): void {
+    const k = Math.min(1, dt * 10);
+    for (const m of this.list) {
+      const ox = m.x;
+      const oz = m.z;
+      const jump = Math.hypot(m.tx - m.x, m.tz - m.z) > 4;
+      m.x = jump ? m.tx : m.x + (m.tx - m.x) * k;
+      m.z = jump ? m.tz : m.z + (m.tz - m.z) * k;
+      let dy = m.tyaw - m.yaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      m.yaw += dy * k;
+      m.moveSpeed = Math.hypot(m.x - ox, m.z - oz) / Math.max(dt, 1e-3);
+      const root = m.avatar.root;
+      root.position.x = m.x;
+      root.position.z = m.z;
+      this.placeBody(m);
+      if (m.state === 'dead') {
+        m.sinking += dt;
+        if (m.sinking > 2) root.position.y = -(m.sinking - 2) * 0.9 * Math.max(1, m.size);
+      }
+      root.rotation.y = m.state === 'lurk' || m.state === 'drop' ? -m.yaw : m.yaw + Math.PI;
+      const near = Math.hypot(m.x - w.camX, m.z - w.camZ) < w.viewDistance + 2 + m.size;
+      root.visible = near;
+      if (near) m.avatar.update(dt);
+    }
   }
 
   /** A new pack number for rabbits spawned together. */
@@ -406,6 +544,12 @@ export class Monsters {
   /** Damage from the player. Returns true if it killed the monster. */
   damage(m: Monster, amount: number, type: DamageType, fromX: number, fromZ: number, knockback: number): boolean {
     if (!m.alive) return false;
+    if (m.puppet) {
+      // co-op guest: the host decides; show the number now, send the hit
+      m.lastDmg = afterWeakness(m.def, amount, type) * (m.state === 'tired' ? 1.5 : 1);
+      this.remote?.hit(m, amount, type, fromX, fromZ, knockback);
+      return false;
+    }
     let dmg = afterWeakness(m.def, amount, type);
     // the Rage Brute is open after a charge: out of breath, it takes 50% more (§11.5)
     if (m.state === 'tired') dmg *= 1.5;
@@ -499,6 +643,10 @@ export class Monsters {
   }
 
   ignite(m: Monster, dps: number, seconds: number): void {
+    if (m.puppet) {
+      this.remote?.ignite(m, dps, seconds);
+      return;
+    }
     // old bandages burn long (§11.5 mummy)
     const k = m.kind === 'mummy' ? 2 : 1;
     m.burn = Math.max(m.burn, seconds * k);
@@ -590,7 +738,9 @@ export class Monsters {
       const c = m.cellY * maze.w + m.cellX;
       this.crowd.set(c, (this.crowd.get(c) ?? 0) + 1);
     }
+    const base = w;
     for (const m of this.list) {
+      w = base.targets && base.targets.length > 1 ? this.viewFor(m, base) : base;
       m.stateTime += dt;
       if (m.state === 'dead') {
         m.removeAt -= dt;
@@ -645,6 +795,7 @@ export class Monsters {
       this.act(m, dt, w);
       this.animate(m, dt, w);
     }
+    w = base;
     this.separate(maze);
     this.updateShots(dt, w);
     // remove the fallen
@@ -653,6 +804,28 @@ export class Monsters {
       gone.forEach((m) => this.removeMonster(m));
       this.list = this.list.filter((m) => !gone.includes(m));
     }
+  }
+
+  /** Co-op: the world as one monster sees it, aimed at the nearest living player (sticky). */
+  private viewFor(m: Monster, w: MonsterWorld): MonsterWorld {
+    const ts = w.targets!;
+    const cell = m.cellY * w.maze.w + m.cellX;
+    const steps = (t: MonsterTarget) => {
+      if (!t.alive) return 1e9;
+      const d = t.dist[cell];
+      return d < 0 ? 1e6 + Math.hypot(t.x - m.x, t.z - m.z) : d;
+    };
+    let best = ts.find((t) => t.id === m.targetId) ?? ts[0];
+    let bestD = steps(best) - 2; // keep the current prey unless another is clearly nearer
+    for (const t of ts) {
+      const d = steps(t);
+      if (d < bestD) {
+        best = t;
+        bestD = d;
+      }
+    }
+    m.targetId = best.id;
+    return { ...w, px: best.x, pz: best.z, playerDist: best.dist, playerAlive: best.alive, seeRange: best.seeRange };
   }
 
   private canSee(m: Monster, w: MonsterWorld): boolean {
@@ -961,7 +1134,7 @@ export class Monsters {
         m.moveSpeed = Math.hypot(m.x - bx, m.z - bz) / Math.max(dt, 1e-4);
         if (!m.chargeHit && w.playerAlive && dist <= m.reach) {
           m.chargeHit = true;
-          this.events.attackPlayer(m, m.damage * (brute ? 1.2 : 1));
+          this.events.attackPlayer(m, m.damage * (brute ? 1.2 : 1), undefined, m.targetId);
         }
         if (m.chargeHit || blocked || m.stateTime >= (brute ? 1.6 : WARDEN.charge.seconds)) {
           m.chargeCooldown = brute ? 8 : WARDEN.charge.every;
@@ -1052,7 +1225,7 @@ export class Monsters {
           const facing = (dx * -Math.sin(m.yaw) + dz * -Math.cos(m.yaw)) / Math.max(dist, 1e-3);
           if (w.playerAlive && dist <= m.reach + 0.45 && facing > 0.35) {
             const g = m.def.grab;
-            this.events.attackPlayer(m, m.damage, g ? { slow: { k: g.slow, seconds: g.seconds } } : undefined);
+            this.events.attackPlayer(m, m.damage, g ? { slow: { k: g.slow, seconds: g.seconds } } : undefined, m.targetId);
           }
         }
         if (m.stateTime >= m.def.windup + 0.45) {
@@ -1258,20 +1431,33 @@ export class Monsters {
       const dirX = p.vx / (Math.hypot(p.vx, p.vz) || 1);
       const dirZ = p.vz / (Math.hypot(p.vx, p.vz) || 1);
       const free = raycastWalls(w.maze, p.x, p.z, dirX, dirZ, step + 0.05);
-      // closest approach to the player along this step
-      const rx = w.px - p.x;
-      const rz = w.pz - p.z;
-      const along = Math.max(0, Math.min(step, rx * dirX + rz * dirZ));
-      const cx = p.x + dirX * along;
-      const cz = p.z + dirZ * along;
-      const hitPlayer = w.playerAlive && along <= free && Math.hypot(w.px - cx, w.pz - cz) < (p.kind === 'curse' ? 0.6 : 0.45);
+      // closest approach to each player along this step
+      const targets = w.targets ?? [{ id: '', x: w.px, z: w.pz, alive: w.playerAlive, seeRange: 0, dist: w.playerDist }];
+      let hitPlayer = false;
+      let hitId = '';
+      let cx = p.x;
+      let cz = p.z;
+      for (const t of targets) {
+        const rx = t.x - p.x;
+        const rz = t.z - p.z;
+        const along = Math.max(0, Math.min(step, rx * dirX + rz * dirZ));
+        const qx = p.x + dirX * along;
+        const qz = p.z + dirZ * along;
+        if (t.alive && along <= free && Math.hypot(t.x - qx, t.z - qz) < (p.kind === 'curse' ? 0.6 : 0.45)) {
+          hitPlayer = true;
+          hitId = t.id;
+          cx = qx;
+          cz = qz;
+          break;
+        }
+      }
       p.life -= dt;
       if (hitPlayer) {
         const r = p.def;
         const info: HitInfo = { from: { x: p.x - dirX, z: p.z - dirZ }, projectile: p.kind };
         if (r.effect === 'slow') info.slow = { k: 0.55, seconds: 2.5 };
         if (r.effect === 'drain') info.drain = 30;
-        this.events.attackPlayer(p.owner, p.damage, info);
+        this.events.attackPlayer(p.owner, p.damage, info, hitId);
         this.events.burst?.(cx, 1.2, cz, 10, p.kind === 'curse' ? 0xa050ff : p.kind === 'web' ? 0xffffff : 0x9a8a70);
         this.dropShot(p);
         continue;

@@ -38,6 +38,21 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the 
 | Better game logic | ✅ Dash (from Agility rank 1), Stone Skin (from Invincibility rank 1), backstabs on unaware monsters, 3-hit combos, ? / ! awareness markers over monsters |
 | Unity / Unreal / Meshy | 🔶 not used: Unity and Unreal mean rewriting the game in another engine and need their editor on a computer; Meshy needs a Meshy account. The three.js libraries above get most of the look with no rewrite |
 
+## Play-test requests, round 5 (16 Dec, v0.6)
+| Request | Status |
+|---|---|
+| Night vision by default = goggles spawn near you | ✅ the built-in night vision is gone; a pair of Night Goggles lies 1–2 cells from the start of every floor (one per player in co-op) |
+| Rare items from kills | ✅ every kill can drop a rare item (phoenix feather, satchel, vest, shield, sword, goggles): 6% normal, 14% big, 30% giant, 50% elite, more with Survival. A violet "RARE" label shows it |
+| Skill points from kills, spend them by tapping the hero | ✅ kills fill a ring around the new hero portrait (top left); every 10 kill shards = 1 skill point (big monsters give more). Tap the portrait to open the skill screen and spend them on any skill |
+| Multiplayer | ✅ co-op for 2–4 players: lobby with room code, host-run world, same labyrinth on every phone, synced monsters, items, chests, runes, Shift and stairway, revive, team descent, team wipe and retry, team chat with quick messages, voice chat |
+| Fix bugs | ✅ found and fixed while testing: a downed co-op player was reported as dead (no revive); the menu showed version 0.1.0 |
+
+### Co-op: how it works and its limits
+- **Host-authoritative peer-to-peer (PeerJS / WebRTC)** instead of the planned Colyseus server: no server to rent or run. The host phone simulates monsters, items and the Shift timer and sends a snapshot 12 times a second; guests send their position, hits, pick-up requests and noise. The labyrinth and every Shift layout come from the floor seed, so they never go over the network.
+- **Tested** with two browsers through a local broker: lobby, start, identical maze and sigils, seeing each other, chat, a guest's hit killing the host's monster (XP to the guest), item pick-up (gone for both), runes, the Shift (identical walls after), stairway, team descent, floor 2 on the same seed, downed and revive, and voice (both directions, mute).
+- **Not tested:** the real public PeerJS broker (blocked from this cloud session) and phones on mobile data. There is no TURN relay yet, so two phones behind strict carrier NAT may fail to connect; Wi-Fi works best.
+- **Different from §12:** no Quick Match, no late joining, no host migration (if the host leaves, the game ends for everyone), no Spirit form (a fallen player spectates), no item giving, no co-op puzzles, monsters ×1.5 per extra player (count only, not HP).
+
 ## Play-test requests, round 4 (16 Dec, v0.5)
 | Request | Status |
 |---|---|

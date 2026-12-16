@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addShards,
+  killShards,
   gainXp,
   heroStats,
   ITEMS,
@@ -118,15 +120,27 @@ describe('hero levels and skills', () => {
     const h = newHero();
     expect(raiseSkill(h, 'agility')).toBe(true);
     expect(skillRank(h, 'agility')).toBe(1);
+    h.points = 2;
+    expect(raiseSkill(h, 'agility')).toBe(true);
     expect(raiseBlock(h, 'agility')).toMatch(/level/);
     h.level = 20;
     h.points = 10;
     for (let i = 0; i < 6; i++) raiseSkill(h, 'agility');
     expect(skillRank(h, 'agility')).toBe(MAX_RANK);
     expect(raiseBlock(h, 'agility')).toBe('Mastered');
-    expect(h.points).toBe(6);
+    expect(h.points).toBe(7);
     expect(resetSkills(h)).toBe(5);
-    expect(h.points).toBe(11);
+    expect(h.points).toBe(12);
+  });
+
+  it('kills give shards that turn into skill points', () => {
+    const h = newHero();
+    const start = h.points;
+    let got = 0;
+    for (let i = 0; i < 5; i++) got += addShards(h, killShards('crawler', 1, false));
+    expect(got).toBe(1);
+    expect(h.points).toBe(start + 1);
+    expect(killShards('knight', 2.2, true)).toBeGreaterThan(killShards('crawler', 1, false) * 3);
   });
 
   it('skills make the hero stronger and unlock Dash and Stone Skin', () => {
