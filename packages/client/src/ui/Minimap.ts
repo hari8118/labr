@@ -13,6 +13,9 @@ export class Minimap {
   exitCell = -1;
   /** Map Scroll markers (runes, chests), shown on explored cells. */
   markers: { cell: number; color: string }[] = [];
+  /** Co-op: teammates (blue dots, orange when downed) and pings (pulsing rings). */
+  mates: { x: number; z: number; down: boolean }[] = [];
+  pings: { x: number; z: number; t: number }[] = [];
   /** Traps the player has spotted. */
   traps: number[] = [];
   /** Cells with a burning flare: shown even where the map is unexplored. */
@@ -155,6 +158,27 @@ export class Minimap {
       ctx.beginPath();
       ctx.arc((x + 0.5) * s, (y + 0.5) * s, s * (0.35 + 0.15 * pulse), 0, Math.PI * 2);
       ctx.fill();
+    }
+    for (const pg of this.pings) {
+      const k = (this.time * 1.5) % 1;
+      ctx.strokeStyle = `rgba(255,211,107,${1 - k})`;
+      ctx.lineWidth = Math.max(1, s * 0.14);
+      ctx.beginPath();
+      ctx.arc((pg.x / CELL) * s, (pg.z / CELL) * s, s * (0.4 + k * 1.2), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffd36b';
+      ctx.beginPath();
+      ctx.arc((pg.x / CELL) * s, (pg.z / CELL) * s, s * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const mt of this.mates) {
+      ctx.fillStyle = mt.down ? `rgba(255,170,60,${pulse})` : '#7fc4ff';
+      ctx.strokeStyle = '#08111a';
+      ctx.lineWidth = Math.max(1, s * 0.08);
+      ctx.beginPath();
+      ctx.arc((mt.x / CELL) * s, (mt.z / CELL) * s, s * 0.38, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
     // player arrow
     const cx = (px / CELL) * s;

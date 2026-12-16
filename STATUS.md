@@ -38,6 +38,13 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the 
 | Better game logic | ✅ Dash (from Agility rank 1), Stone Skin (from Invincibility rank 1), backstabs on unaware monsters, 3-hit combos, ? / ! awareness markers over monsters |
 | Unity / Unreal / Meshy | 🔶 not used: Unity and Unreal mean rewriting the game in another engine and need their editor on a computer; Meshy needs a Meshy account. The three.js libraries above get most of the look with no rewrite |
 
+## Play-test requests, round 6 (16 Dec, v0.7)
+| Request | Status |
+|---|---|
+| Give items to a teammate | ✅ hold a backpack slot (or the weapon slot) within 3 m of a teammate; a blue hint names who gets it. No room: it lands at their feet. A Medkit or Herbs given to a downed teammate is used at once and gets them up |
+| Both players work on their own inside the game | ✅ already possible (each player moves, fights and loots freely); now easier: teammates are dots on every map, the map is shared (fills in where anyone walks), and quick messages drop a marker on the map plus a 20 s beacon in the world |
+| A masterpiece Rune Altar with a placing animation | ✅ new altar: two-step dais with bronze inlay, a carved glyph circle, three obelisks with bronze sockets, a carved pedestal with a crystal heart. Each rune flies from the placer's hand in an arc into its obelisk; light runs down the obelisk, along a floor channel and round a third of the circle. The third rune wakes it: beams join the obelisks to the heart, the crystal rises and blazes, a shockwave rolls out and a column of light climbs. Emissive only (no extra lights), so it costs the same on every phone |
+
 ## Play-test requests, round 5 (16 Dec, v0.6)
 | Request | Status |
 |---|---|
@@ -51,7 +58,7 @@ Checked against [GAME_DESIGN.md](GAME_DESIGN.md) v1.2 (the agreed plan plus the 
 - **Host-authoritative peer-to-peer (PeerJS / WebRTC)** instead of the planned Colyseus server: no server to rent or run. The host phone simulates monsters, items and the Shift timer and sends a snapshot 12 times a second; guests send their position, hits, pick-up requests and noise. The labyrinth and every Shift layout come from the floor seed, so they never go over the network.
 - **Tested** with two browsers through a local broker: lobby, start, identical maze and sigils, seeing each other, chat, a guest's hit killing the host's monster (XP to the guest), item pick-up (gone for both), runes, the Shift (identical walls after), stairway, team descent, floor 2 on the same seed, downed and revive, and voice (both directions, mute).
 - **Not tested:** the real public PeerJS broker (blocked from this cloud session) and phones on mobile data. There is no TURN relay yet, so two phones behind strict carrier NAT may fail to connect; Wi-Fi works best.
-- **Different from §12:** no Quick Match, no late joining, no host migration (if the host leaves, the game ends for everyone), no Spirit form (a fallen player spectates), no item giving, no co-op puzzles, monsters ×1.5 per extra player (count only, not HP).
+- **Different from §12:** no Quick Match, no late joining, no host migration (if the host leaves, the game ends for everyone), no Spirit form (a fallen player spectates), no co-op puzzles, monsters ×1.5 per extra player (count only, not HP).
 
 ## Play-test requests, round 4 (16 Dec, v0.5)
 | Request | Status |

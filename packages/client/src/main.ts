@@ -566,8 +566,13 @@ function boot(): void {
       e.stopPropagation();
       e.preventDefault();
       dropped = false;
-      if (el.dataset.slot === 'w' || el.dataset.slot === 't') return;
+      if (el.dataset.slot === 't') return;
       hold = window.setTimeout(() => {
+        if (el.dataset.slot === 'w') {
+          // co-op: hold the weapon slot next to a teammate to hand it over
+          dropped = game.giveWeapon();
+          return;
+        }
         dropped = true;
         game.dropSlot(Number(el.dataset.slot));
       }, 500);
@@ -575,7 +580,9 @@ function boot(): void {
     el.addEventListener('pointerup', (e) => {
       e.stopPropagation();
       clearTimeout(hold);
-      if (el.dataset.slot === 'w') game.stowWeapon();
+      if (el.dataset.slot === 'w') {
+        if (!dropped) game.stowWeapon();
+      }
       else if (el.dataset.slot === 't') game.toggleTorch();
       else if (!dropped) game.useSlot(Number(el.dataset.slot));
     });
@@ -776,6 +783,9 @@ function boot(): void {
   };
   // the team list: names, health, who is down or talking
   window.setInterval(() => {
+    const giveTo = game.giveTarget;
+    $('give-hint').classList.toggle('show', !!giveTo);
+    if (giveTo) $('give-hint').textContent = `Hold an item to give it to ${giveTo.name}${giveTo.down ? ' (a Medkit gets them up)' : ''}`;
     if (!game.inCoop) return;
     const box = $('team');
     const rows: string[] = [];

@@ -88,6 +88,8 @@ export interface CoopGame {
   hostDescend(): void;
   playMonsterSound(kind: MonsterSound, id: number): void;
   // both
+  receiveGift(from: string, kind: ItemKind, count: number, charge: number): void;
+  addPing(x: number, z: number, who: string, text: string): void;
   startCoopRun(difficulty: Difficulty, kit: KitName, floor: number, seed: number): void;
   coopFloor(n: number, seed: number): void;
   teamWiped(): void;
@@ -200,10 +202,27 @@ export class Coop {
   say(text: string, kind: 'chat' | 'ping' = 'chat'): void {
     const t = text.trim().slice(0, 140);
     if (!t) return;
-    const msg = { t: 'chat', from: this.name, text: t, kind };
+    // a quick message marks where you stand, on everyone's map
+    const me = kind === 'ping' ? this.game?.selfSnapshot() : undefined;
+    const msg: Msg = { t: 'chat', from: this.name, text: t, kind };
+    if (me) {
+      msg.x = Math.round(me.x * 10) / 10;
+      msg.z = Math.round(me.z * 10) / 10;
+    }
     if (this.role === 'host') this.net.broadcast(msg);
     else this.net.toHost(msg);
     this.ui.chat(this.name, t, kind);
+  }
+
+  /** Hand an item to a teammate (the host passes it on). */
+  give(to: string, kind: ItemKind, count: number, charge: number): void {
+    const m = { kind, c: count, ch: charge };
+    if (this.role === 'host') this.net.send(to, { t: 'gift', from: this.name, ...m });
+    else this.net.toHost({ t: 'give', to, ...m });
+  }
+
+  private located(msg: Msg): void {
+    if (msg.kind === 'ping' && Number.isFinite(msg.x) && Number.isFinite(msg.z)) this.game?.addPing(+msg.x, +msg.z, String(msg.from), String(msg.text));
   }
 
   private info(text: string): void {
@@ -547,6 +566,7 @@ export class Coop {
       case 'chat':
         this.net.broadcast({ ...msg, text: String(msg.text).slice(0, 140) }, from);
         this.ui.chat(String(msg.from), String(msg.text).slice(0, 140), msg.kind === 'ping' ? 'ping' : 'chat');
+        this.located(msg);
         return;
     }
     if (!g || !this.started) return;
@@ -592,6 +612,12 @@ export class Coop {
         if (msg.target === this.net.id) g.revived();
         else this.net.send(String(msg.target), { t: 'revive' });
         return;
+      case 'give': {
+        const name = this.roster.find((r) => r.id === from)?.name ?? 'A teammate';
+        if (msg.to === this.net.id) g.receiveGift(name, msg.kind, +msg.c, +msg.ch);
+        else this.net.send(String(msg.to), { t: 'gift', from: name, kind: msg.kind, c: msg.c, ch: msg.ch });
+        return;
+      }
     }
   }
 
@@ -612,6 +638,7 @@ export class Coop {
         return;
       case 'chat':
         this.ui.chat(String(msg.from), String(msg.text), msg.kind === 'ping' ? 'ping' : 'chat');
+        this.located(msg);
         return;
       case 'start':
         this.started = true;
@@ -671,6 +698,9 @@ export class Coop {
         return;
       case 'revive':
         g.revived();
+        return;
+      case 'gift':
+        g.receiveGift(String(msg.from), msg.kind, +msg.c, +msg.ch);
         return;
       case 'wipe':
         g.teamWiped();

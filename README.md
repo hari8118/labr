@@ -3,9 +3,10 @@
 A co-op survival-horror labyrinth game for Android: a dark stone maze whose walls **shift every 5 minutes**.
 Stand on a glowing crossroads sigil or get crushed. The full design is in [GAME_DESIGN.md](GAME_DESIGN.md).
 
-**Status (v0.6):** the complete solo game, six worlds, levels and skills, and **co-op for 2–4 players** with chat and
+**Status (v0.7):** the complete solo game, six worlds, levels and skills, and **co-op for 2–4 players** with chat and
 voice. What matches the plan and what is missing: [STATUS.md](STATUS.md).
-- **co-op (v0.6):** one phone hosts and shows a 5-letter room code, up to 3 friends join with it over the internet. Same labyrinth for everyone, shared runes, monsters hunt whoever is nearest, revive downed teammates, descend as a team. Team chat with quick messages, and voice chat (🎤).
+- **co-op (v0.6):** one phone hosts and shows a 5-letter room code, up to 3 friends join with it over the internet. Same labyrinth for everyone, shared runes, monsters hunt whoever is nearest, revive downed teammates, descend as a team. Team chat with quick messages, and voice chat (🎤). Hold an item next to a teammate to give it to them; teammates and their calls show on everyone's map.
+- **the Rune Altar (v0.7):** a carved dais with a glowing glyph circle, three obelisks and a crystal heart. Each rune flies into its obelisk and lights a path to the heart; the third wakes the altar.
 - **main menu** with Continue (saved at the start of each floor), New run (4 difficulties, 6 starting kits unlocked by depth), How to play, Records
 - the **Shift**: a 5-minute timer (3:00 for the very first one), rumble and bell warnings, walls sink and rise into a new layout, crush pillars in every corridor; from Floor 3 some sigils are cracked and go dark
 - **3 Rune Stones** in far dead-end vaults (one is guarded), the **Rune Altar**, then a **stairway** down after the next Shift; a **Rest Chamber** with a **Swap Shrine** between floors; escape after Floor 6, then Endless
@@ -56,8 +57,10 @@ voice. What matches the plan and what is missing: [STATUS.md](STATUS.md).
 2. The others type the code and tap **Join**. The host picks the difficulty and taps **Start**.
 3. The host's phone runs the monsters, the items and the Shift timer, so the host should have the steadiest connection.
 4. At 0 health you are **downed for 30 s**: a teammate walks up and taps **Revive**. If nobody does, you fall and watch your team until it reaches the next floor. If the whole team falls, the host restarts the floor.
-5. Anyone at the stairway can take the whole team down; whoever is standing on it when the Shift hits goes down with everyone.
-6. Every phone needs the internet. Rooms are found through the free PeerJS service; game data and voice go directly between phones.
+5. **Split up:** your teammates are blue dots on your map, and the map fills in wherever any of you walks. Quick messages (💬, like "Rune here") put a gold marker on everyone's map and a beacon in the world for 20 s.
+6. **Give items:** stand next to a teammate (a blue hint appears) and hold a backpack slot, or your weapon slot, to hand it over. A Medkit or Herbs given to a downed teammate gets them up at once.
+7. Anyone at the stairway can take the whole team down; whoever is standing on it when the Shift hits goes down with everyone.
+8. Every phone needs the internet. Rooms are found through the free PeerJS service; game data and voice go directly between phones.
 
 ## Develop
 ```bash

@@ -386,6 +386,9 @@ export class Game {
   private wipeSent = false;
   private igniteSent = new Map<number, number>();
   private remoteHandlers: Monsters['remote'] = null;
+  /** Co-op pings: a beacon where a teammate called out (20 s). */
+  private pingMarks: { x: number; z: number; t: number; s: THREE.Sprite }[] = [];
+  private mateCells = new Map<string, number>();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -613,6 +616,8 @@ export class Game {
   startFloor(n: number, seed = randomSeed()): void {
     this.floorNo = n;
     this.floorSeed = seed;
+    for (const pm of [...this.pingMarks]) this.removePing(pm);
+    this.mateCells.clear();
     this.wipeSent = false;
     this.spec = this.specFor(n);
     this.floor = generateFloor({ ...this.spec, seed, sconceDensity: 3 });
@@ -952,7 +957,9 @@ export class Game {
     this.marks.clear();
     const { altar } = this.floor;
     this.altar = new Altar(altar.x, altar.y, this.preset, this.mask, this.art);
-    this.altar.place(this.runesPlaced);
+    this.altar.place(this.runesPlaced, undefined, true);
+    this.altar.onArrive = (_slot, x, y, z) => this.runeSeated(x, y, z);
+    this.altar.onFinale = () => this.altarAwakens();
     this.scene.add(this.altar.group);
     this.sconceDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
     this.playerDist = new Int32Array(this.floor.maze.w * this.floor.maze.h);
@@ -1219,7 +1226,7 @@ export class Game {
     this.view!.update(this.time, this.camera.position, this.preset.viewDistance, dt);
     this.chests.update(dt, this.camera.position.x, this.camera.position.z, this.preset.viewDistance);
     this.view!.setAlert(this.alertLevel, this.time);
-    this.altar?.update(this.time);
+    this.altar?.update(this.time, dt);
     this.exit?.update(this.time, this.camera.position.x, this.camera.position.z);
     this.items.update(this.time, this.camera.position.x, this.camera.position.z, this.preset.viewDistance);
     this.particles.update(simDt);
@@ -1375,14 +1382,14 @@ export class Game {
   private pushOutOfObstacles(): void {
     const p = this.player;
     // the altar pedestal
-    if (this.altar) {
-      const dx = p.x - this.altar.x;
-      const dz = p.z - this.altar.z;
+    for (const o of this.altar?.solids ?? []) {
+      const dx = p.x - o.x;
+      const dz = p.z - o.z;
       const d = Math.hypot(dx, dz);
-      const r = 1.05 + PLAYER_RADIUS;
+      const r = o.r + PLAYER_RADIUS;
       if (d < r && d > 1e-4) {
-        p.x = this.altar.x + (dx / d) * r;
-        p.z = this.altar.z + (dz / d) * r;
+        p.x = o.x + (dx / d) * r;
+        p.z = o.z + (dz / d) * r;
       }
     }
     // chests are solid
@@ -2804,13 +2811,24 @@ export class Game {
     n = Math.min(n, 3 - this.runesPlaced);
     if (n <= 0) return;
     this.runesPlaced += n;
-    this.altar!.place(n);
-    this.audio.rune();
+    // the runes fly from the hand of whoever stands at the altar (you, or a teammate)
+    const altar = this.altar!;
+    let from: { x: number; z: number } | null = null;
+    let best = 5;
+    const consider = (x: number, z: number) => {
+      const d = Math.hypot(x - altar.x, z - altar.z);
+      if (d < best) {
+        best = d;
+        from = { x, z };
+      }
+    };
+    consider(this.player.x, this.player.z);
+    if (this.inCoop) for (const m of this.coop!.mates.values()) consider(m.x, m.z);
+    const f = from as { x: number; z: number } | null;
+    altar.place(n, f ? new THREE.Vector3(f.x, 1.3, f.z) : undefined);
+    this.audio.pickup();
     this.avatar.oneShot('interact', 0.6);
-    this.particles.emit(this.altar!.x, 1.4, this.altar!.z, 30, 0x6f9dff, { speed: 2, life: 1.2, gravity: -1 });
     if (this.runesPlaced >= 3) {
-      this.ui.hud.showBanner('THE ALTAR AWAKENS', 'The next Shift will open the way down', 4);
-      vibrate([100, 60, 100, 60, 200]);
       // don't make the player wait long for that Shift
       if (this.shiftPhase === 'calm' && this.shiftTimer > RUNES_DONE_SHIFT_SECONDS && !this.isGuest) {
         this.shiftTimer = RUNES_DONE_SHIFT_SECONDS;
@@ -2818,6 +2836,34 @@ export class Game {
       }
     } else this.ui.hud.showBanner(`${this.runesPlaced} OF 3 RUNES PLACED`, 'Find the rest in the dead ends of the labyrinth', 3);
     this.updateObjective();
+  }
+
+  /** A rune settled into its obelisk: a chime, a burst of blue sparks, a small jolt. */
+  private runeSeated(x: number, y: number, z: number): void {
+    this.audio.rune();
+    this.particles.emit(x, y, z, 26, 0x8fb4ff, { speed: 2.4, life: 0.9, gravity: -0.6 });
+    this.particles.emit(x, y, z, 10, 0xffffff, { speed: 1.2, life: 0.5 });
+    if (Math.hypot(x - this.player.x, z - this.player.z) < 14) {
+      this.shake = Math.max(this.shake, 0.22);
+      vibrate(40);
+    }
+  }
+
+  /** All three runes are in: the altar wakes (light, sound, a rumble through the floor). */
+  private altarAwakens(): void {
+    const a = this.altar!;
+    this.audio.levelUp();
+    window.setTimeout(() => this.audio.slam(), 900);
+    const near = Math.hypot(a.x - this.player.x, a.z - this.player.z) < 20;
+    if (near) {
+      this.flashScreen('#9fc0ff', 0.35);
+      this.shake = Math.max(this.shake, 0.6);
+      window.setTimeout(() => (this.shake = Math.max(this.shake, 1)), 900);
+    }
+    this.particles.emit(a.x, 2.2, a.z, 60, 0x9fc0ff, { speed: 4, up: 3, life: 1.6, gravity: -0.4 });
+    window.setTimeout(() => this.particles.emit(a.x, 0.3, a.z, 50, 0xbcd4ff, { speed: 6, up: 0.5, life: 1.2, gravity: 1, spread: 1 }), 900);
+    vibrate([100, 60, 100, 60, 300]);
+    this.ui.hud.showBanner('THE ALTAR AWAKENS', 'The next Shift will open the way down', 4.5);
   }
 
   /** Tap a backpack slot: use it. */
@@ -3002,9 +3048,33 @@ export class Game {
     const s = this.inv.pack[index];
     if (!s) return;
     const p = this.player;
+    // co-op: holding a slot next to a teammate hands the item over
+    const mate = this.giveTarget;
+    if (mate) {
+      this.inv.clearSlot(index);
+      this.coop!.give(mate.id, s.kind, s.count, s.charge ?? -1);
+      this.avatar.oneShot('interact', 0.4);
+      this.audio.pickup();
+      this.ui.toast(`You gave ${ITEMS[s.kind].name} to ${mate.name}`);
+      this.updateObjective();
+      return;
+    }
     this.inv.clearSlot(index);
     this.dropWorld(s.kind, p.x - Math.sin(p.yaw) * 0.9, p.z - Math.cos(p.yaw) * 0.9, { count: s.count, charge: s.charge });
     this.ui.toast(`Dropped ${ITEMS[s.kind].name}`);
+  }
+
+  /** Hold the weapon slot next to a teammate: hand them the weapon in your hand. */
+  giveWeapon(): boolean {
+    const mate = this.giveTarget;
+    if (!mate || this.state !== 'play' || this.inv.weapon === 'fists' || this.swing) return false;
+    const kind = this.inv.weapon;
+    const dur = this.inv.durability;
+    this.inv.equip('fists');
+    this.coop!.give(mate.id, kind, 1, Number.isFinite(dur) ? dur : -1);
+    this.audio.pickup();
+    this.ui.toast(`You gave your ${WEAPONS[kind].name} to ${mate.name}`);
+    return true;
   }
 
   /** Tap the weapon slot: put the weapon away into the backpack (fists ready). */
@@ -3642,6 +3712,7 @@ export class Game {
   private updateCoop(dt: number): void {
     const coop = this.coop!;
     coop.update(dt);
+    this.updateTeamMap(dt);
     if (this.state === 'dead') {
       // watch a teammate who is still standing
       const t = coop.spectateTarget();
@@ -3773,6 +3844,90 @@ export class Game {
 
   breach(x: number, z: number): void {
     if (Number.isFinite(x) && Number.isFinite(z)) this.breachWall(x, z, true);
+  }
+
+  /** The teammate an item would go to if you held a slot now (within 3 m), or null. */
+  get giveTarget() {
+    if (!this.inCoop || this.state !== 'play' || this.downed > 0) return null;
+    const p = this.player;
+    let best: ReturnType<Coop['spectateTarget']> = null;
+    let bd = 3;
+    for (const m of this.coop!.mates.values()) {
+      if (m.dead) continue;
+      const d = Math.hypot(m.x - p.x, m.z - p.z);
+      if (d < bd) {
+        bd = d;
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  /** A teammate handed you something. */
+  receiveGift(from: string, kind: ItemKind, count: number, charge: number): void {
+    const def = ITEMS[kind];
+    if (!def) return;
+    const it = {
+      kind,
+      count: Math.max(1, count | 0),
+      durability: def.slot === 'weapon' && charge >= 0 ? charge : undefined,
+      charge: def.slot !== 'weapon' && charge >= 0 ? charge : undefined,
+    };
+    // a medkit or herbs from a teammate while you are down: you use it at once and get up
+    if (this.downed > 0 && (kind === 'medkit' || kind === 'herbs') && this.inv.addToPack(kind, it.count, it.charge)) {
+      this.ui.toast(`${from} gave you ${def.name}!`);
+      this.useSlot(this.inv.pack.findIndex((s) => s?.kind === kind));
+      return;
+    }
+    if (this.takeItem(it)) this.ui.toast(`${from} gave you ${def.name}`);
+    else {
+      this.dropWorld(kind, this.player.x, this.player.z, it);
+      this.ui.toast(`${from} gave you ${def.name}: no room, it is at your feet`);
+    }
+  }
+
+  /** A teammate's quick message, marked where they stood: on the map and as a beacon. */
+  addPing(x: number, z: number, _who: string, _text: string): void {
+    const s = this.art.glow(0xffd36b, 1.6);
+    s.material.depthTest = false;
+    s.material.fog = false;
+    s.renderOrder = 7;
+    s.position.set(x, 2.4, z);
+    this.scene.add(s);
+    this.pingMarks.push({ x, z, t: 20, s });
+    while (this.pingMarks.length > 4) this.removePing(this.pingMarks[0]);
+  }
+
+  private removePing(pm: { s: THREE.Sprite }): void {
+    pm.s.removeFromParent();
+    pm.s.material.dispose();
+    this.pingMarks = this.pingMarks.filter((o) => o !== pm);
+  }
+
+  /** Teammates on your map, the map filling in where they walk, and pings fading. */
+  private updateTeamMap(dt: number): void {
+    const mm = this.minimap;
+    if (!mm) return;
+    const m = this.floor.maze;
+    mm.mates = [];
+    for (const mt of this.coop!.mates.values()) {
+      if (mt.dead) continue;
+      mm.mates.push({ x: mt.sx, z: mt.sz, down: mt.down });
+      const cx = Math.floor(mt.x / CELL);
+      const cy = Math.floor(mt.z / CELL);
+      const cell = cy * m.w + cx;
+      if (this.mateCells.get(mt.id) !== cell && inBounds(m, cx, cy)) {
+        this.mateCells.set(mt.id, cell);
+        mm.reveal(cx, cy, 1);
+      }
+    }
+    for (const pm of [...this.pingMarks]) {
+      pm.t -= dt;
+      pm.s.material.opacity = Math.min(1, pm.t / 3) * (0.7 + Math.sin(this.time * 6) * 0.3);
+      pm.s.position.y = 2.4 + Math.sin(this.time * 2) * 0.15;
+      if (pm.t <= 0) this.removePing(pm);
+    }
+    mm.pings = this.pingMarks.map((pm) => ({ x: pm.x, z: pm.z, t: pm.t }));
   }
 
   revived(): void {
